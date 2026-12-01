@@ -1,0 +1,15 @@
+[package]
+name = "sagys"
+description = "Yet Another SSG"
+repository = "https://github.com/metta-systems/sagys"
+version = "0.1.0"
+edition = "2024"
+license = "BlueOak-1.0.0"
+
+[dependencies]
+maudit = "0.12"
+minijinja = { version = "3", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+walkdir = "2"
+rss = "2"
+scraper = "0.29"
