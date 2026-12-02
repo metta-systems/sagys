@@ -1,12 +1,72 @@
 //! Rendering Markdown to HTML with `pulldown-cmark`: heading ids, rewritten links and images, and
-//! code blocks highlighted by `giallo` with CSS classes.
+//! code blocks rendered by pluggable renderers, chosen by the fence's language.
 
 use {
-    crate::links::{LinkTargets, resolve_link},
+    crate::links::{LinkTargets, escape, resolve_link},
     giallo::{HighlightOptions, HtmlRenderer, Registry, ThemeVariant, parse_markdown_fence},
     pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html},
-    std::{collections::HashSet, path::Path},
+    std::{
+        collections::{BTreeSet, HashMap, HashSet},
+        path::Path,
+    },
 };
+
+/// Turns one code block into HTML. `info` is the whole fence info string (`rust,linenos`), so a
+/// renderer can read its own options; `code` is the block's text.
+pub trait CodeBlockRenderer: Send + Sync {
+    fn render(&self, info: &str, code: &str) -> Result<String, String>;
+}
+
+/// Code block renderers by fence language, with an optional fallback for every other block.
+/// Blocks nobody renders stay plain `<pre><code class="language-…">`.
+#[derive(Default)]
+pub struct CodeBlockRenderers {
+    by_language: HashMap<String, Box<dyn CodeBlockRenderer>>,
+    fallback: Option<Box<dyn CodeBlockRenderer>>,
+}
+
+impl CodeBlockRenderers {
+    /// Render blocks of `language` with `renderer`, replacing any earlier one.
+    pub fn register(&mut self, language: &str, renderer: impl CodeBlockRenderer + 'static) {
+        self.by_language
+            .insert(language.to_owned(), Box::new(renderer));
+    }
+
+    /// Render blocks of every unregistered language, including blocks without one.
+    pub fn set_fallback(&mut self, renderer: impl CodeBlockRenderer + 'static) {
+        self.fallback = Some(Box::new(renderer));
+    }
+
+    fn renderer_for(&self, language: &str) -> Option<&dyn CodeBlockRenderer> {
+        self.by_language
+            .get(language)
+            .or(self.fallback.as_ref())
+            .map(Box::as_ref)
+    }
+}
+
+/// The language of a fence: its first word, before any `,` options.
+pub fn fence_language(info: &str) -> &str {
+    info.split([',', ' ', '\t']).next().unwrap_or("").trim()
+}
+
+/// Mermaid diagrams for `mermaid.js`, which renders every `<pre class="mermaid">` in the browser.
+pub struct MermaidRenderer;
+
+impl CodeBlockRenderer for MermaidRenderer {
+    fn render(&self, _info: &str, code: &str) -> Result<String, String> {
+        Ok(format!("<pre class=\"mermaid\">{}</pre>\n", escape(code)))
+    }
+}
+
+/// A page's rendered Markdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedMarkdown {
+    pub html: String,
+    /// The languages of the page's code blocks, so layouts can load scripts such as `mermaid.js`
+    /// only where needed.
+    pub code_languages: BTreeSet<String>,
+}
 
 /// Highlights code blocks with one theme, emitting CSS classes instead of inline styles.
 pub struct Highlighter {
@@ -52,7 +112,7 @@ impl Highlighter {
     }
 
     /// One code block; unknown languages are rendered as plain text.
-    fn highlight(&self, fence: &str, code: &str) -> Result<String, String> {
+    pub fn highlight(&self, fence: &str, code: &str) -> Result<String, String> {
         let fence = parse_markdown_fence(fence);
         let language = if fence.lang.is_empty() {
             "plain"
@@ -69,14 +129,20 @@ impl Highlighter {
     }
 }
 
+impl CodeBlockRenderer for Highlighter {
+    fn render(&self, info: &str, code: &str) -> Result<String, String> {
+        self.highlight(info, code)
+    }
+}
+
 /// Render one page's Markdown. Links and images are resolved from `page_directory`; every problem
-/// (broken links, failed highlighting) is returned at once.
+/// (broken links, failed code blocks) is returned at once.
 pub fn render_markdown(
     markdown: &str,
     page_directory: &Path,
     targets: &LinkTargets,
-    highlighter: Option<&Highlighter>,
-) -> Result<String, Vec<String>> {
+    code_blocks: &CodeBlockRenderers,
+) -> Result<RenderedMarkdown, Vec<String>> {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
@@ -98,6 +164,7 @@ pub fn render_markdown(
 
     let mut output: Vec<Event> = Vec::with_capacity(events.len());
     let mut used_ids = HashSet::new();
+    let mut code_languages = BTreeSet::new();
     let mut index = 0;
     while index < events.len() {
         match &events[index] {
@@ -149,23 +216,31 @@ pub fn render_markdown(
                     id: id.clone(),
                 }));
             }
-            Event::Start(Tag::CodeBlock(kind)) if highlighter.is_some() => {
-                let fence = match kind {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let info = match kind {
                     CodeBlockKind::Fenced(info) => info.to_string(),
                     CodeBlockKind::Indented => String::new(),
                 };
-                let mut code = String::new();
-                index += 1;
-                while !matches!(events[index], Event::End(TagEnd::CodeBlock)) {
-                    if let Event::Text(text) = &events[index] {
-                        code.push_str(text);
-                    }
-                    index += 1;
+                let language = fence_language(&info);
+                if !language.is_empty() {
+                    code_languages.insert(language.to_owned());
                 }
-                let highlighter = highlighter.expect("checked by the match guard");
-                match highlighter.highlight(&fence, &code) {
-                    Ok(html) => output.push(Event::Html(html.into())),
-                    Err(problem) => problems.push(problem),
+                match code_blocks.renderer_for(language) {
+                    Some(renderer) => {
+                        let mut code = String::new();
+                        index += 1;
+                        while !matches!(events[index], Event::End(TagEnd::CodeBlock)) {
+                            if let Event::Text(text) = &events[index] {
+                                code.push_str(text);
+                            }
+                            index += 1;
+                        }
+                        match renderer.render(&info, &code) {
+                            Ok(html) => output.push(Event::Html(html.into())),
+                            Err(problem) => problems.push(problem),
+                        }
+                    }
+                    None => output.push(events[index].clone()),
                 }
             }
             event => output.push(event.clone()),
@@ -178,7 +253,10 @@ pub fn render_markdown(
     }
     let mut html_output = String::new();
     html::push_html(&mut html_output, output.into_iter());
-    Ok(html_output)
+    Ok(RenderedMarkdown {
+        html: html_output,
+        code_languages,
+    })
 }
 
 /// The plain text of a heading, from the events after its start up to its end.
@@ -210,8 +288,18 @@ fn unique_id(text: &str, used_ids: &mut HashSet<String>) -> String {
 mod tests {
     use super::*;
 
+    fn render_with(markdown: &str, code_blocks: &CodeBlockRenderers) -> RenderedMarkdown {
+        render_markdown(
+            markdown,
+            Path::new(""),
+            &LinkTargets::default(),
+            code_blocks,
+        )
+        .unwrap()
+    }
+
     fn render(markdown: &str) -> String {
-        render_markdown(markdown, Path::new(""), &LinkTargets::default(), None).unwrap()
+        render_with(markdown, &CodeBlockRenderers::default()).html
     }
 
     #[test]
@@ -248,14 +336,13 @@ mod tests {
 
     #[test]
     fn code_blocks_are_highlighted_with_classes() {
-        let highlighter = Highlighter::new("github-light", None).unwrap();
-        let html = render_markdown(
+        let mut code_blocks = CodeBlockRenderers::default();
+        code_blocks.set_fallback(Highlighter::new("github-light", None).unwrap());
+        let rendered = render_with(
             "```rust\nfn main() {}\n```\n\n```nonsense-language\nplain <text>\n```",
-            Path::new(""),
-            &LinkTargets::default(),
-            Some(&highlighter),
-        )
-        .unwrap();
+            &code_blocks,
+        );
+        let html = rendered.html;
         assert!(html.starts_with("<pre class=\"giallo z-code\""), "{html}");
         assert!(html.contains("data-lang=\"rust\""), "{html}");
         assert!(html.contains("class=\"z-"), "{html}");
@@ -264,7 +351,68 @@ mod tests {
             html.contains("plain &lt;text&gt;"),
             "unknown languages fall back to plain: {html}"
         );
-        assert!(highlighter.stylesheet().contains(".z-code"));
+        assert!(
+            Highlighter::new("github-light", None)
+                .unwrap()
+                .stylesheet()
+                .contains(".z-code")
+        );
+    }
+
+    struct Shouting;
+
+    impl CodeBlockRenderer for Shouting {
+        fn render(&self, info: &str, code: &str) -> Result<String, String> {
+            if code.contains("fail") {
+                return Err(format!("cannot shout `{info}`"));
+            }
+            Ok(format!("<p>{}</p>", code.trim().to_uppercase()))
+        }
+    }
+
+    #[test]
+    fn renderers_are_chosen_by_language_with_a_fallback() {
+        let mut code_blocks = CodeBlockRenderers::default();
+        code_blocks.register("shout", Shouting);
+        code_blocks.register("mermaid", MermaidRenderer);
+        let rendered = render_with(
+            "```shout,loud\nhello\n```\n\n```mermaid\ngraph TD; A-->B & C<D;\n```\n\n```rust\nlet x = 1;\n```\n\n    indented",
+            &code_blocks,
+        );
+
+        assert_eq!(
+            rendered.html,
+            concat!(
+                "<p>HELLO</p>",
+                "<pre class=\"mermaid\">graph TD; A--&gt;B &amp; C&lt;D;\n</pre>\n",
+                "<pre><code class=\"language-rust\">let x = 1;\n</code></pre>\n",
+                "<pre><code>indented</code></pre>\n",
+            )
+        );
+        let languages: Vec<_> = rendered.code_languages.iter().map(String::as_str).collect();
+        assert_eq!(languages, ["mermaid", "rust", "shout"]);
+    }
+
+    #[test]
+    fn renderer_failures_are_reported() {
+        let mut code_blocks = CodeBlockRenderers::default();
+        code_blocks.set_fallback(Shouting);
+        let problems = render_markdown(
+            "```text,x\nplease fail\n```",
+            Path::new(""),
+            &LinkTargets::default(),
+            &code_blocks,
+        )
+        .unwrap_err();
+        assert_eq!(problems, ["cannot shout `text,x`"]);
+    }
+
+    #[test]
+    fn fence_languages() {
+        assert_eq!(fence_language("rust"), "rust");
+        assert_eq!(fence_language("rust,linenos,hl_lines=2"), "rust");
+        assert_eq!(fence_language("mermaid title"), "mermaid");
+        assert_eq!(fence_language(""), "");
     }
 
     #[test]

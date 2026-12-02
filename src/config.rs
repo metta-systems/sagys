@@ -35,6 +35,8 @@ pub struct SiteConfig {
     pub taxonomies: Vec<TaxonomyConfig>,
     /// Code highlighting; without it, code blocks are plain.
     pub highlight: Option<HighlightConfig>,
+    /// Render ```` ```mermaid ```` blocks for `mermaid.js` instead of as code.
+    pub mermaid: bool,
 }
 
 /// Class-based code highlighting with one theme.
@@ -136,6 +138,15 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
                 }
                 config.collections.push(collection);
             }
+            "mermaid" => {
+                if config.mermaid {
+                    return Err(node_error(node, "is specified more than once"));
+                }
+                if !node.entries().is_empty() || node.children().is_some() {
+                    return Err(node_error(node, "takes no values; write just `mermaid`"));
+                }
+                config.mermaid = true;
+            }
             "highlight" => {
                 if config.highlight.is_some() {
                     return Err(node_error(node, "is specified more than once"));
@@ -153,7 +164,7 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
             _ => {
                 return Err(node_error(
                     node,
-                    "is not a known section; expected `site`, `collection`, `taxonomy` or `highlight`",
+                    "is not a known section; expected `site`, `collection`, `taxonomy`, `highlight` or `mermaid`",
                 ));
             }
         }
@@ -513,6 +524,19 @@ collection "notes" {
         assert!(
             message("taxonomy \"tags\" { path \"../x\"; }").contains("relative directory path")
         );
+    }
+
+    #[test]
+    fn parses_mermaid() {
+        assert!(
+            parse_config("site { title \"a\"; }\nmermaid")
+                .unwrap()
+                .mermaid
+        );
+        assert!(!parse_config("site { title \"a\"; }").unwrap().mermaid);
+        let message = |text: &str| parse_config(text).unwrap_err().message;
+        assert!(message("site { title \"a\"; }\nmermaid #true").contains("takes no values"));
+        assert!(message("site { title \"a\"; }\nmermaid\nmermaid").contains("more than once"));
     }
 
     #[test]

@@ -1,7 +1,11 @@
 //! Loaded content rendered by sagys's Markdown renderer.
 
 use {
-    sagys::{content::load_content, links::LinkTargets, markdown::render_markdown},
+    sagys::{
+        content::load_content,
+        links::LinkTargets,
+        markdown::{CodeBlockRenderers, render_markdown},
+    },
     std::{fs, path::Path},
     tempfile::TempDir,
 };
@@ -16,12 +20,12 @@ fn loaded_markdown_renders_without_frontmatter() {
     .unwrap();
     let pages = load_content(root.path(), &[]).unwrap();
 
-    let html = render_markdown(
+    let rendered = render_markdown(
         &pages[0].markdown,
         Path::new(""),
         &LinkTargets::default(),
-        None,
+        &CodeBlockRenderers::default(),
     )
     .unwrap();
-    assert_eq!(html, "<h1 id=\"heading\">Heading</h1>\n");
+    assert_eq!(rendered.html, "<h1 id=\"heading\">Heading</h1>\n");
 }

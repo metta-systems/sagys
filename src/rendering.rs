@@ -10,7 +10,7 @@ use {
         feeds::{FeedChannel, FeedEntry, GeneratedFile, absolute_url, atom, rss},
         index::{PageId, SiteIndex},
         links::{LinkTargets, normalize},
-        markdown::{Highlighter, render_markdown},
+        markdown::{CodeBlockRenderers, Highlighter, MermaidRenderer, render_markdown},
         routing::{ContentRoute, route_output, route_url},
         sitemap::{SitemapEntry, sitemap},
         taxonomies::{Taxonomy, build_taxonomies},
@@ -75,8 +75,8 @@ pub struct Site {
     generated_files: Vec<GeneratedFile>,
     /// What Markdown links may point to.
     link_targets: Arc<LinkTargets>,
-    /// Code highlighting, when `site.kdl` configures it.
-    highlighter: Option<Highlighter>,
+    /// How code blocks are rendered, by language.
+    code_blocks: CodeBlockRenderers,
 }
 
 impl Site {
@@ -227,6 +227,13 @@ impl Site {
                 output: stylesheet.clone(),
                 contents: highlighter.stylesheet(),
             });
+        }
+        let mut code_blocks = CodeBlockRenderers::default();
+        if let Some(highlighter) = highlighter {
+            code_blocks.set_fallback(highlighter);
+        }
+        if config.mermaid {
+            code_blocks.register("mermaid", MermaidRenderer);
         }
         if let Some(base_url) = config.base_url.as_deref() {
             let entries: Vec<_> = targets
@@ -388,7 +395,7 @@ impl Site {
             redirects,
             generated_files,
             link_targets,
-            highlighter,
+            code_blocks,
         })
     }
 
@@ -483,6 +490,7 @@ impl Site {
             page => generated_page_value(title, url, &self.taxonomy_names),
             paginator => Value::from(()),
             content => Value::from_safe_string(String::new()),
+            code_languages => Vec::<Value>::new(),
             parent => Value::from(()),
             children => Vec::<Value>::new(),
             ancestors => Vec::<Value>::new(),
@@ -542,11 +550,11 @@ impl Site {
         let page = self.index.page(page_id);
         let source_path = self.content_root.join(&page.source);
         let page_directory = page.source.parent().unwrap_or(Path::new(""));
-        let content = render_markdown(
+        let rendered = render_markdown(
             &page.markdown,
             page_directory,
             &self.link_targets,
-            self.highlighter.as_ref(),
+            &self.code_blocks,
         )
         .map_err(|problems| {
             let problems = problems
@@ -581,7 +589,8 @@ impl Site {
             site => self.site.clone(),
             page => page_summary,
             paginator => pagination.map(|pagination| self.paginator(pagination, number)),
-            content => Value::from_safe_string(content),
+            content => Value::from_safe_string(rendered.html),
+            code_languages => Value::from_iter(rendered.code_languages),
             parent => self.index.parent(page_id).map(|parent| self.summaries[parent].clone()),
             children => summaries(self.index.children(page_id)),
             ancestors => summaries(&self.index.ancestors(page_id)),
