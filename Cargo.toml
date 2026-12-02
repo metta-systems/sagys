@@ -21,6 +21,9 @@ walkdir = "2"
 rss = "2"
 scraper = "0.29"
 slug = "0.1"
+notify = "9"
+tiny_http = "0.12"
+percent-encoding = "2"
 
 [dev-dependencies]
 tempfile = "3"

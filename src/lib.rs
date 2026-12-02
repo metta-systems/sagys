@@ -3,6 +3,7 @@ pub mod assets;
 pub mod collections;
 pub mod config;
 pub mod content;
+pub mod dev;
 pub mod feeds;
 pub mod index;
 pub mod kdl_fields;
@@ -47,8 +48,18 @@ pub fn default_build_options() -> BuildOptions {
 /// build leaves the previous output untouched.
 ///
 /// `options.static_dir` is copied by us rather than by Maudit, which would also copy hidden files
-/// and overwrite pages without warning. Drafts are published only under `maudit dev`.
-pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), Box<dyn Error>> {
+/// and overwrite pages without warning. Drafts are published only when `MAUDIT_DEV` is `true`, as
+/// under `maudit dev`; [`build_site_with_drafts`] chooses explicitly.
+pub fn build_site(project_root: &Path, options: BuildOptions) -> Result<(), Box<dyn Error>> {
+    build_site_with_drafts(project_root, options, maudit::is_dev())
+}
+
+/// [`build_site`], publishing drafts if `include_drafts` is set.
+pub fn build_site_with_drafts(
+    project_root: &Path,
+    mut options: BuildOptions,
+    include_drafts: bool,
+) -> Result<(), Box<dyn Error>> {
     let config = config::load_config(&project_root.join("site.kdl"))?;
     let content_root = project_root.join("content");
     let base_path = config.base_path();
@@ -58,7 +69,7 @@ pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), 
         &[project_root, &content_root, &options.static_dir],
     )?;
 
-    let site = rendering::Site::load(config, &content_root, &options.static_dir, maudit::is_dev())?;
+    let site = rendering::Site::load(config, &content_root, &options.static_dir, include_drafts)?;
     let assets = site.assets().to_vec();
     let redirects = site.redirects().to_vec();
     let generated_files = site.generated_files().to_vec();

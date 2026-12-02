@@ -349,7 +349,11 @@ impl Site {
             assets: assets
                 .iter()
                 .map(|asset| asset.output.clone())
-                .chain(generated_files.iter().map(|generated| generated.output.clone()))
+                .chain(
+                    generated_files
+                        .iter()
+                        .map(|generated| generated.output.clone()),
+                )
                 .collect(),
             base_path: base_path.clone(),
         });
