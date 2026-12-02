@@ -35,7 +35,7 @@ fn markdown_links_point_to_page_urls() {
     assert_eq!(
         site.output("index.html"),
         concat!(
-            r#"<h1 id="top" class="">Top</h1>"#,
+            r#"<h1 id="top">Top</h1>"#,
             "\n",
             r#"<p><a href="/products/metta-os/">Metta</a> "#,
             r#"<a href="/products/metta/architecture/scheduling/#queues">Docs</a> "#,
@@ -45,7 +45,7 @@ fn markdown_links_point_to_page_urls() {
     );
     assert_eq!(
         site.output("products/metta/architecture/scheduling/index.html"),
-        "<p><a href=\"/products/metta-os/\" title=\"Metta overview\">Overview</a></p>\n<h2 id=\"queues\" class=\"\">Queues</h2>"
+        "<p><a href=\"/products/metta-os/\" title=\"Metta overview\">Overview</a></p>\n<h2 id=\"queues\">Queues</h2>\n"
     );
 }
 
@@ -71,18 +71,18 @@ fn relative_images_work_from_every_page() {
     ]);
     site.build().unwrap();
 
-    let image = r#"<img src="/products/metta/logo.svg" alt="Logo">"#;
+    let image = r#"<img src="/products/metta/logo.svg" alt="Logo" />"#;
     assert_eq!(
         site.output("products/metta/index.html"),
         format!("<p>{image}</p>\n")
     );
     assert_eq!(
         site.output("products/metta/scheduling/index.html"),
-        format!(r#"<p>{image} <img src="/products/metta/logo.svg" alt="Same"></p>"#) + "\n"
+        format!(r#"<p>{image} <img src="/products/metta/logo.svg" alt="Same" /></p>"#) + "\n"
     );
     assert_eq!(
         site.output("products/metta/architecture/design/index.html"),
-        r#"<p><img src="/products/metta/logo.svg" alt="Logo" title="The logo"></p>"#.to_owned()
+        r#"<p><img src="/products/metta/logo.svg" alt="Logo" title="The logo" /></p>"#.to_owned()
             + "\n"
     );
     assert!(
@@ -135,7 +135,7 @@ fn attributes_are_escaped() {
         site.output("index.html"),
         concat!(
             r#"<p><a href="https://example.com/?a=1&amp;b=2" title="say &quot;hi&quot;">a</a> "#,
-            r#"<img src="https://example.com/i.png" alt="x &lt;y&gt; &amp; &quot;z&quot;"></p>"#,
+            r#"<img src="https://example.com/i.png" alt="x &lt;y&gt; &amp; &quot;z&quot;" /></p>"#,
             "\n"
         )
     );

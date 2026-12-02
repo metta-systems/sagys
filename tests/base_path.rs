@@ -38,7 +38,7 @@ fn generated_urls_carry_the_base_path() {
         site.output("index.html"),
         concat!(
             "/sub|/sub/|/sub/docs/#install|/sub/site.css|/sub/docs/|",
-            r#"<p><a href="/sub/docs/">Docs</a> <a href="/sub/docs/">Blog</a> <img src="/sub/logo.svg" alt="Logo"></p>"#,
+            r#"<p><a href="/sub/docs/">Docs</a> <a href="/sub/docs/">Blog</a> <img src="/sub/logo.svg" alt="Logo" /></p>"#,
             "\n"
         )
     );

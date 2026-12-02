@@ -7,6 +7,7 @@ pub mod feeds;
 pub mod index;
 pub mod kdl_fields;
 pub mod links;
+pub mod markdown;
 pub mod metadata;
 pub mod publish;
 pub mod rendering;

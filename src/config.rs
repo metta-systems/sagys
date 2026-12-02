@@ -33,6 +33,19 @@ pub struct SiteConfig {
     pub collections: Vec<CollectionConfig>,
     /// In the order they are defined.
     pub taxonomies: Vec<TaxonomyConfig>,
+    /// Code highlighting; without it, code blocks are plain.
+    pub highlight: Option<HighlightConfig>,
+}
+
+/// Class-based code highlighting with one theme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HighlightConfig {
+    /// A built-in theme, or the name of the theme in `theme_file`.
+    pub theme: String,
+    /// Project-relative path of a VS Code theme in JSON.
+    pub theme_file: Option<String>,
+    /// Output-relative path where the theme's CSS is published.
+    pub stylesheet: Option<String>,
 }
 
 /// A taxonomy such as tags: pages grouped by the terms they list.
@@ -123,6 +136,12 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
                 }
                 config.collections.push(collection);
             }
+            "highlight" => {
+                if config.highlight.is_some() {
+                    return Err(node_error(node, "is specified more than once"));
+                }
+                config.highlight = Some(parse_highlight(node)?);
+            }
             "taxonomy" => {
                 let taxonomy = parse_taxonomy(node)?;
                 if !taxonomy_names.insert(taxonomy.name.clone()) {
@@ -134,7 +153,7 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
             _ => {
                 return Err(node_error(
                     node,
-                    "is not a known section; expected `site`, `collection` or `taxonomy`",
+                    "is not a known section; expected `site`, `collection`, `taxonomy` or `highlight`",
                 ));
             }
         }
@@ -223,6 +242,38 @@ fn parse_collection(node: &KdlNode) -> Result<(CollectionConfig, Option<usize>),
         atom,
     };
     Ok((collection, feed_offset))
+}
+
+fn parse_highlight(node: &KdlNode) -> Result<HighlightConfig, SourceError> {
+    let mut theme = None;
+    let mut theme_file = None;
+    let mut stylesheet = None;
+    for field in section_fields(node)? {
+        match field.name().value() {
+            "theme" => theme = Some(string(field)?),
+            "theme-file" => {
+                let path = string(field)?;
+                let is_relative = !path.is_empty()
+                    && Path::new(&path)
+                        .components()
+                        .all(|component| matches!(component, std::path::Component::Normal(_)));
+                if !is_relative {
+                    return Err(node_error(
+                        field,
+                        "must be a path relative to the project, without `..`",
+                    ));
+                }
+                theme_file = Some(path);
+            }
+            "stylesheet" => stylesheet = Some(relative_path(field, true)?),
+            _ => return Err(node_error(field, "is not a known highlight field")),
+        }
+    }
+    Ok(HighlightConfig {
+        theme: theme.ok_or_else(|| node_error(node, "needs a `theme`"))?,
+        theme_file,
+        stylesheet,
+    })
 }
 
 fn parse_taxonomy(node: &KdlNode) -> Result<TaxonomyConfig, SourceError> {
@@ -461,6 +512,48 @@ collection "notes" {
         assert!(message("taxonomy \"url\"").contains("built-in page field"));
         assert!(
             message("taxonomy \"tags\" { path \"../x\"; }").contains("relative directory path")
+        );
+    }
+
+    #[test]
+    fn parses_highlighting() {
+        let config = parse_config(
+            "site { title \"a\"; }\nhighlight {\n    theme \"Woopwoop\"\n    theme-file \"extra/modernist_theme.json\"\n    stylesheet \"giallo.css\"\n}",
+        )
+        .unwrap();
+        assert_eq!(
+            config.highlight,
+            Some(HighlightConfig {
+                theme: "Woopwoop".to_owned(),
+                theme_file: Some("extra/modernist_theme.json".to_owned()),
+                stylesheet: Some("giallo.css".to_owned()),
+            })
+        );
+        assert_eq!(
+            parse_config("site { title \"a\"; }").unwrap().highlight,
+            None
+        );
+
+        let site = "site { title \"a\"; }\n";
+        let message = |highlight: &str| {
+            parse_config(&format!("{site}{highlight}"))
+                .unwrap_err()
+                .message
+        };
+        assert!(message("highlight { stylesheet \"a.css\"; }").contains("needs a `theme`"));
+        assert!(
+            message("highlight { theme \"a\"; theme-file \"../t.json\"; }")
+                .contains("without `..`")
+        );
+        assert!(
+            message("highlight { theme \"a\"; theme-file \"/t.json\"; }").contains("without `..`")
+        );
+        assert!(
+            message("highlight { theme \"a\"; colour 1; }").contains("not a known highlight field")
+        );
+        assert!(
+            message("highlight { theme \"a\"; }\nhighlight { theme \"b\"; }")
+                .contains("more than once")
         );
     }
 

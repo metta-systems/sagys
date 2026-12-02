@@ -9,12 +9,13 @@ use {
         content::{ContentError, ContentErrors, ContentPage, load_content},
         feeds::{FeedChannel, FeedEntry, GeneratedFile, absolute_url, atom, rss},
         index::{PageId, SiteIndex},
-        links::{LinkTargets, markdown_options, normalize},
+        links::{LinkTargets, normalize},
+        markdown::{Highlighter, render_markdown},
         routing::{ContentRoute, route_output, route_url},
         sitemap::{SitemapEntry, sitemap},
         taxonomies::{Taxonomy, build_taxonomies},
     },
-    maudit::{content::render_markdown, route::PageContext},
+    maudit::route::PageContext,
     minijinja::{
         AutoEscape, Environment, ErrorKind, Output, State, UndefinedBehavior, Value, context,
         escape_formatter, path_loader,
@@ -74,6 +75,8 @@ pub struct Site {
     generated_files: Vec<GeneratedFile>,
     /// What Markdown links may point to.
     link_targets: Arc<LinkTargets>,
+    /// Code highlighting, when `site.kdl` configures it.
+    highlighter: Option<Highlighter>,
 }
 
 impl Site {
@@ -192,7 +195,39 @@ impl Site {
                 )
             })
             .collect();
+        let project_root = content_root.parent().unwrap_or(Path::new(""));
+        let highlighter = match &config.highlight {
+            Some(highlight) => {
+                let theme_file = highlight
+                    .theme_file
+                    .as_ref()
+                    .map(|file| project_root.join(file));
+                Some(
+                    Highlighter::new(&highlight.theme, theme_file.as_deref()).map_err(
+                        |message| {
+                            ContentErrors(vec![ContentError::Page {
+                                path: project_root.join("site.kdl"),
+                                message,
+                            }])
+                        },
+                    )?,
+                )
+            }
+            None => None,
+        };
         let mut generated_files = collection_feeds(&config, &index, &collections, &page_url);
+        if let (Some(highlighter), Some(stylesheet)) = (
+            &highlighter,
+            config
+                .highlight
+                .as_ref()
+                .and_then(|highlight| highlight.stylesheet.as_ref()),
+        ) {
+            generated_files.push(GeneratedFile {
+                output: stylesheet.clone(),
+                contents: highlighter.stylesheet(),
+            });
+        }
         if let Some(base_url) = config.base_url.as_deref() {
             let entries: Vec<_> = targets
                 .iter()
@@ -353,6 +388,7 @@ impl Site {
             redirects,
             generated_files,
             link_targets,
+            highlighter,
         })
     }
 
@@ -505,19 +541,20 @@ impl Site {
     fn render_page(&self, page_id: PageId, number: usize) -> Result<String, Box<dyn Error>> {
         let page = self.index.page(page_id);
         let source_path = self.content_root.join(&page.source);
-        // Without a page context Maudit leaves `./` images alone, so every relative link and image
-        // goes through our rewriting and gets a stable URL.
-        let (options, link_problems) =
-            markdown_options(Arc::clone(&self.link_targets), &page.source);
-        let content = render_markdown(&page.markdown, Some(&options), Some(&source_path), None);
-        let link_problems = link_problems.lock().expect("not poisoned");
-        if !link_problems.is_empty() {
-            let problems = link_problems
+        let page_directory = page.source.parent().unwrap_or(Path::new(""));
+        let content = render_markdown(
+            &page.markdown,
+            page_directory,
+            &self.link_targets,
+            self.highlighter.as_ref(),
+        )
+        .map_err(|problems| {
+            let problems = problems
                 .iter()
                 .map(|problem| format!("{}: {problem}", source_path.display()))
                 .collect::<Vec<_>>();
-            return Err(problems.join("\n").into());
-        }
+            problems.join("\n")
+        })?;
 
         let template = self.templates.get_template(&self.layouts[page_id])?;
         let summaries = |page_ids: &[PageId]| {

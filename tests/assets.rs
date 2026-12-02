@@ -4,17 +4,9 @@ mod common;
 
 use {
     common::{Site, page},
-    maudit::{
-        BuildOutput,
-        content::{
-            MarkdownComponents, MarkdownOptions,
-            components::{LinkComponent, LinkType},
-            render_markdown,
-        },
-        coronate, routes,
-    },
+    maudit::{BuildOutput, coronate, routes},
     sagys::{default_build_options, routing::ContentRoute},
-    std::{fs, path::PathBuf},
+    std::fs,
     tempfile::TempDir,
 };
 
@@ -81,7 +73,7 @@ fn public_assets_are_copied_and_private_files_are_not() {
     assert_eq!(site.output("favicon.ico"), "icon");
     assert!(
         site.output("products/metta/index.html")
-            .contains(r#"<img src="/products/metta/logo.svg" alt="logo">"#)
+            .contains(r#"<img src="/products/metta/logo.svg" alt="logo" />"#)
     );
     assert!(site.has_output("products/metta/logo.svg"));
     for private in [
@@ -182,37 +174,4 @@ fn maudit_include_style_leaks_into_later_pages() {
 
     let unrelated = fs::read_to_string(site.path().join("dist/unrelated/index.html")).unwrap();
     assert!(unrelated.contains("stylesheet"), "{unrelated}");
-}
-
-/// The hook link rewriting will use: options are built per render, so a link component can carry
-/// the source path that Maudit itself does not pass.
-#[test]
-fn per_page_link_component_knows_its_source() {
-    struct SourceAwareLink {
-        source: PathBuf,
-    }
-    impl LinkComponent for SourceAwareLink {
-        fn render_start(&self, url: &str, _title: Option<&str>, _link_type: LinkType) -> String {
-            let directory = self.source.parent().unwrap().display();
-            format!(r#"<a href="{directory}/{url}">"#)
-        }
-    }
-
-    let options = MarkdownOptions {
-        components: MarkdownComponents::new().link(SourceAwareLink {
-            source: PathBuf::from("products/metta/index.md"),
-        }),
-        ..Default::default()
-    };
-    let html = render_markdown(
-        "[Scheduling](architecture/scheduling.md)",
-        Some(&options),
-        None,
-        None,
-    );
-
-    assert!(
-        html.contains(r#"<a href="products/metta/architecture/scheduling.md">Scheduling</a>"#),
-        "{html}"
-    );
 }

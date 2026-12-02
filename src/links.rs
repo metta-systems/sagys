@@ -1,15 +1,8 @@
-//! Rewriting links and images in Markdown to the URLs of the pages and assets they point to.
+//! Resolving links and images in Markdown to the URLs of the pages and assets they point to.
 
-use {
-    maudit::content::{
-        MarkdownComponents, MarkdownOptions,
-        components::{ImageComponent, LinkComponent, LinkType},
-    },
-    std::{
-        collections::{HashMap, HashSet},
-        path::{Component, Path, PathBuf},
-        sync::{Arc, Mutex},
-    },
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Component, Path, PathBuf},
 };
 
 /// Everything a link can point to inside the site.
@@ -108,79 +101,6 @@ pub(crate) fn normalize(path: &Path) -> Option<PathBuf> {
         }
     }
     Some(normalized)
-}
-
-/// Markdown options that rewrite one page's links, plus the problems found while rendering.
-pub fn markdown_options(
-    targets: Arc<LinkTargets>,
-    source: &Path,
-) -> (MarkdownOptions, Arc<Mutex<Vec<String>>>) {
-    let problems = Arc::new(Mutex::new(Vec::new()));
-    let rewriter = Arc::new(LinkRewriter {
-        targets,
-        page_directory: source.parent().unwrap_or(Path::new("")).to_owned(),
-        problems: Arc::clone(&problems),
-    });
-    let components = MarkdownComponents::new()
-        .link(PageLinks(Arc::clone(&rewriter)))
-        .image(PageImages(rewriter));
-    let options = MarkdownOptions {
-        components,
-        ..MarkdownOptions::default()
-    };
-    (options, problems)
-}
-
-struct LinkRewriter {
-    targets: Arc<LinkTargets>,
-    page_directory: PathBuf,
-    problems: Arc<Mutex<Vec<String>>>,
-}
-
-impl LinkRewriter {
-    /// The rewritten URL, or the original one after recording the problem.
-    fn rewrite(&self, url: &str) -> String {
-        match resolve_link(&self.targets, &self.page_directory, url) {
-            Ok(Some(rewritten)) => rewritten,
-            Ok(None) => url.to_owned(),
-            Err(problem) => {
-                self.problems.lock().expect("not poisoned").push(problem);
-                url.to_owned()
-            }
-        }
-    }
-}
-
-struct PageLinks(Arc<LinkRewriter>);
-
-impl LinkComponent for PageLinks {
-    fn render_start(&self, url: &str, title: Option<&str>, link_type: LinkType) -> String {
-        let href = match link_type {
-            LinkType::Email => format!("mailto:{url}"),
-            LinkType::Autolink => url.to_owned(),
-            _ => self.0.rewrite(url),
-        };
-        let title = title
-            .map(|title| format!(r#" title="{}""#, escape(title)))
-            .unwrap_or_default();
-        format!(r#"<a href="{}"{title}>"#, escape(&href))
-    }
-}
-
-struct PageImages(Arc<LinkRewriter>);
-
-impl ImageComponent for PageImages {
-    fn render(&self, url: &str, alt: &str, title: Option<&str>) -> String {
-        let src = self.0.rewrite(url);
-        let title = title
-            .map(|title| format!(r#" title="{}""#, escape(title)))
-            .unwrap_or_default();
-        format!(
-            r#"<img src="{}" alt="{}"{title}>"#,
-            escape(&src),
-            escape(alt)
-        )
-    }
 }
 
 /// Escape text for an HTML attribute value.

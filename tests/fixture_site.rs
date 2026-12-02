@@ -99,7 +99,7 @@ fn builds_every_page_and_asset_at_its_url() {
         "{scheduling}"
     );
     assert!(
-        scheduling.contains(r#"<img src="/products/metta/logo.svg" alt="Metta logo">"#),
+        scheduling.contains(r#"<img src="/products/metta/logo.svg" alt="Metta logo" />"#),
         "relative images resolve from nested pages: {scheduling}"
     );
     assert!(
