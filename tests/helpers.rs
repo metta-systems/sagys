@@ -65,7 +65,7 @@ fn missing_and_draft_pages_fail_the_build() {
         ("/missing.md", "/missing.md"),
         ("/draft.md", "/draft.md"),
         ("../outside.md", "../outside.md"),
-        ("/blog/", "/blog/"),
+        ("/notes/", "/notes/"),
     ] {
         let site = Site::new(&[
             ("_layout.html", &format!(r#"{{{{ url("{reference}") }}}}"#)),
@@ -80,6 +80,42 @@ fn missing_and_draft_pages_fail_the_build() {
             )),
             "{reference}: {error}"
         );
+        assert!(error.contains("sagys dev --drafts"), "{reference}: {error}");
+    }
+}
+
+#[test]
+fn url_resolves_directories_to_their_index_page() {
+    let site = Site::new(&[
+        (
+            "_layout.html",
+            r#"{{ url("/") }} {{ url("/blog/") }} {{ url("blog/") }} {{ url("/blog/#latest") }} {{ page_by_path("/blog/").title }}"#,
+        ),
+        ("index.md", &page("Home", "", "")),
+        ("blog/index.md", &page("Blog", "", "")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(
+        site.output("index.html"),
+        "/ /blog/ /blog/ /blog/#latest Blog"
+    );
+}
+
+#[test]
+fn url_of_a_file_suggests_asset() {
+    for reference in ["/style.css", "/missing.js"] {
+        let site = Site::new(&[
+            ("_layout.html", &format!(r#"{{{{ url("{reference}") }}}}"#)),
+            ("index.md", &page("Home", "", "")),
+            ("style.css", "body {}"),
+        ]);
+        let error = site.build().unwrap_err();
+        assert!(
+            error.contains(&format!("page `{reference}` (from `_layout.html`)")),
+            "{reference}: {error}"
+        );
+        assert!(error.contains("use `asset()`"), "{reference}: {error}");
     }
 }
 

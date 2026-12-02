@@ -962,12 +962,26 @@ fn find_page(
     template_name: &str,
     path: &str,
 ) -> Result<String, minijinja::Error> {
-    resolve_reference(template_name, path)
-        .filter(|source| lookups.targets.pages.contains_key(source))
-        .ok_or_else(|| {
-            let problem = "is not a published page (drafts are published only under `maudit dev`)";
-            missing("page", path, template_name, problem)
-        })
+    let resolved = resolve_reference(template_name, path);
+    // A directory, written with a trailing slash, stands for its `index.md`.
+    let source = resolved.as_ref().map(|resolved| match path.ends_with('/') {
+        true if resolved.is_empty() => "index.md".to_owned(),
+        true => format!("{resolved}/index.md"),
+        false => resolved.clone(),
+    });
+    if let Some(source) = source.filter(|source| lookups.targets.pages.contains_key(source)) {
+        return Ok(source);
+    }
+    let is_file = resolved.is_some_and(|resolved| {
+        lookups.targets.assets.contains(&resolved)
+            || !(resolved.ends_with(".md") || path.ends_with('/'))
+    });
+    let problem = if is_file {
+        "is not a page; use `asset()` for files"
+    } else {
+        "is not a published page (drafts are published only by `sagys dev --drafts`)"
+    };
+    Err(missing("page", path, template_name, problem))
 }
 
 /// Resolve a path from a template: relative to the template's directory, or to the content root
