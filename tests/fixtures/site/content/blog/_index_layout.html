@@ -1,0 +1,2 @@
+{% extends "_base.html" %}
+{% block main %}<ul class="posts">{% for post in collection("blog") %}<li><a href="{{ post.url }}">{{ post.title }}</a></li>{% endfor %}</ul>{% endblock %}

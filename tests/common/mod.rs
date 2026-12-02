@@ -4,8 +4,9 @@
 
 use {
     sagys::{build_site, default_build_options},
-    std::fs,
+    std::{collections::BTreeMap, fs, path::Path},
     tempfile::TempDir,
+    walkdir::WalkDir,
 };
 
 pub struct Site {
@@ -35,6 +36,45 @@ impl Site {
             fs::write(path, text).unwrap();
         }
         Self { root }
+    }
+
+    /// A copy of a checked-in fixture project, so tests can change it freely.
+    pub fn from_directory(fixture: &Path) -> Self {
+        let root = TempDir::new().unwrap();
+        for entry in WalkDir::new(fixture) {
+            let entry = entry.unwrap();
+            let destination = root
+                .path()
+                .join(entry.path().strip_prefix(fixture).unwrap());
+            if entry.file_type().is_dir() {
+                fs::create_dir_all(destination).unwrap();
+            } else {
+                fs::copy(entry.path(), destination).unwrap();
+            }
+        }
+        Self { root }
+    }
+
+    /// Write a file relative to the project root.
+    pub fn write(&self, path: &str, text: &str) {
+        let path = self.root.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Every output file, relative to the output directory, with its contents.
+    pub fn outputs(&self) -> BTreeMap<String, Vec<u8>> {
+        let output_dir = self.root.path().join("dist");
+        WalkDir::new(&output_dir)
+            .into_iter()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| {
+                let relative = entry.path().strip_prefix(&output_dir).unwrap();
+                let relative = relative.to_str().unwrap().replace('\\', "/");
+                (relative, fs::read(entry.path()).unwrap())
+            })
+            .collect()
     }
 
     pub fn build(&self) -> Result<(), String> {

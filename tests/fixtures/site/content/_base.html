@@ -1,0 +1,12 @@
+<!doctype html>
+<html>
+<head>
+<title>{{ page.title }} · {{ site.title }}</title>
+<link rel="stylesheet" href="{{ asset("/site.css") }}">
+{% block head %}{% endblock %}
+</head>
+<body>
+<nav>{% for crumb in ancestors %}<a href="{{ crumb.url }}">{{ crumb.title }}</a> / {% endfor %}{{ page.title }}</nav>
+<main>{% block main %}{{ content }}{% endblock %}</main>
+</body>
+</html>
