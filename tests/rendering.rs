@@ -113,6 +113,57 @@ fn template_errors_of_every_page_are_reported_together() {
 }
 
 #[test]
+fn an_error_shared_by_many_pages_is_reported_once() {
+    let mut files = vec![
+        ("_layout.html".to_owned(), "{{ page.subtitle }}".to_owned()),
+        ("index.md".to_owned(), page("Home", "", "")),
+        (
+            "other/_layout.html".to_owned(),
+            "{{ page.tagline }}".to_owned(),
+        ),
+        ("other/page.md".to_owned(), page("Other", "", "")),
+    ];
+    for number in 1..=6 {
+        files.push((format!("notes/{number}.md"), page("Note", "", "")));
+    }
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, contents)| (path.as_str(), contents.as_str()))
+        .collect();
+    let site = Site::new(&files);
+    let error = site.build().unwrap_err();
+
+    let separator = std::path::MAIN_SEPARATOR;
+    assert_eq!(error.matches("In 7 pages (").count(), 1, "{error}");
+    assert!(error.contains(" and 4 more): undefined value"), "{error}");
+    for number in 1..=6 {
+        let alone = format!("notes{separator}{number}.md: ");
+        assert!(!error.contains(&alone), "{error}");
+    }
+    // A page with an error of its own is reported as before.
+    assert!(
+        error.contains(&format!("other{separator}page.md: ")),
+        "{error}"
+    );
+}
+
+#[test]
+fn errors_on_term_pages_name_the_term() {
+    let site = Site::new(&[
+        ("site.kdl", "site { title \"Site\"; }\ntaxonomy \"tags\""),
+        ("_layout.html", "{{ content }}"),
+        ("index.md", &page("Home", "tags \"rust\" \"kdl\"", "")),
+        ("tags/_list.html", "tags"),
+        ("tags/_term.html", "{{ term.missing.field }}"),
+    ]);
+    let error = site.build().unwrap_err();
+
+    assert!(error.contains("In 2 pages ("), "{error}");
+    assert!(error.contains("_term.html (term `kdl`)"), "{error}");
+    assert!(error.contains("_term.html (term `rust`)"), "{error}");
+}
+
+#[test]
 fn errors_inside_included_templates_name_the_cause() {
     let site = Site::new(&[
         (

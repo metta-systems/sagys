@@ -28,8 +28,7 @@ use {
         escape_formatter, path_loader,
     },
     std::{
-        collections::{HashMap, HashSet},
-        error::Error,
+        collections::{BTreeMap, HashMap, HashSet},
         fmt::Write,
         path::{Path, PathBuf},
         sync::{Arc, Mutex, PoisonError},
@@ -89,20 +88,65 @@ pub struct Site {
 /// Errors raised while Maudit renders pages. Failing pages render as empty, so Maudit renders every
 /// page and the build reports all errors afterwards.
 #[derive(Debug, Clone, Default)]
-pub struct RenderErrors(Arc<Mutex<Vec<String>>>);
+pub struct RenderErrors(Arc<Mutex<Vec<(String, RenderFailure)>>>);
+
+/// How many pages an error shared by several pages names before "and N more".
+const PAGES_NAMED_PER_ERROR: usize = 3;
 
 impl RenderErrors {
-    fn push(&self, message: String) {
+    fn push(&self, source: String, failure: RenderFailure) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(message);
+            .push((source, failure));
     }
 
-    /// All errors so far, joined by newlines, or `None` if there were none.
+    /// All errors so far, or `None` if there were none. An error shared by several pages, such
+    /// as a mistake in a common layout, is reported once with the pages it affects.
     pub fn report(&self) -> Option<String> {
         let errors = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        (!errors.is_empty()).then(|| errors.join("\n"))
+        if errors.is_empty() {
+            return None;
+        }
+        let mut sources_by_message: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+        for (source, failure) in errors.iter() {
+            let entry = sources_by_message.entry(&failure.message).or_default();
+            entry.push((source, &failure.details));
+        }
+        let mut groups: Vec<_> = sources_by_message.into_iter().collect();
+        for (_, sources) in &mut groups {
+            sources.sort_unstable();
+        }
+        // Pages render in parallel; order the report by page so it is stable.
+        groups.sort_unstable_by(|(_, left), (_, right)| left[0].0.cmp(right[0].0));
+        let lines: Vec<_> = groups
+            .into_iter()
+            .map(|(message, sources)| {
+                let headline = match sources.as_slice() {
+                    [(source, _)] => format!("{source}: {message}"),
+                    _ => {
+                        let named: Vec<_> = sources
+                            .iter()
+                            .take(PAGES_NAMED_PER_ERROR)
+                            .map(|(source, _)| *source)
+                            .collect();
+                        let unnamed = sources.len() - named.len();
+                        let more = if unnamed > 0 {
+                            format!(" and {unnamed} more")
+                        } else {
+                            String::new()
+                        };
+                        let count = sources.len();
+                        format!("In {count} pages ({}{more}): {message}", named.join(", "))
+                    }
+                };
+                match sources[0].1 {
+                    "" => headline,
+                    details => format!("{headline}\n{details}"),
+                }
+            })
+            .collect();
+        Some(lines.join("\n"))
     }
 }
 
@@ -558,10 +602,32 @@ impl Site {
                 }
             };
             Ok(rendered.unwrap_or_else(|error| {
-                self.render_errors.push(error.to_string());
+                let source = self.target_source(self.targets[target_index]);
+                self.render_errors.push(source, error);
                 String::new()
             }))
         })
+    }
+
+    /// What a render error is reported against: the page's Markdown file, or a taxonomy page's
+    /// layout, with the page number or term that tells the pages it renders apart.
+    fn target_source(&self, target: RenderTarget) -> String {
+        let in_content = |path: &Path| self.content_root.join(path).display().to_string();
+        match target {
+            RenderTarget::Page(page_id) => in_content(&self.index.page(page_id).source),
+            RenderTarget::LaterPage { pagination, number } => {
+                let hub = self.index.page(self.paginations[pagination].hub);
+                format!("{} (page {number})", in_content(&hub.source))
+            }
+            RenderTarget::TaxonomyList { taxonomy } => {
+                in_content(Path::new(&self.taxonomies[taxonomy].layouts().0))
+            }
+            RenderTarget::TaxonomyTerm { taxonomy, term } => {
+                let taxonomy = &self.taxonomies[taxonomy];
+                let layout = in_content(Path::new(&taxonomy.layouts().1));
+                format!("{layout} (term `{}`)", taxonomy.terms[term].name)
+            }
+        }
     }
 
     /// A taxonomy's list page (`term` is `None`) or one term's page.
@@ -569,7 +635,7 @@ impl Site {
         &self,
         taxonomy_index: usize,
         term: Option<usize>,
-    ) -> Result<String, Box<dyn Error>> {
+    ) -> Result<String, RenderFailure> {
         let taxonomy = &self.taxonomies[taxonomy_index];
         let (list_layout, term_layout) = taxonomy.layouts();
         let layout = if term.is_some() {
@@ -599,14 +665,7 @@ impl Site {
             term => term_value,
         };
         let template = self.templates.get_template(&layout)?;
-        template.render(page_context).map_err(|error| {
-            let message = format!(
-                "{}: {}",
-                self.content_root.join(&layout).display(),
-                template_error(&error)
-            );
-            message.into()
-        })
+        Ok(template.render(page_context)?)
     }
 
     /// The URL of page `number` of a page: its own URL for the first page.
@@ -646,9 +705,8 @@ impl Site {
         }
     }
 
-    fn render_page(&self, page_id: PageId, number: usize) -> Result<String, Box<dyn Error>> {
+    fn render_page(&self, page_id: PageId, number: usize) -> Result<String, RenderFailure> {
         let page = self.index.page(page_id);
-        let source_path = self.content_root.join(&page.source);
         let rendered = &self.rendered_markdown[page_id];
         let template = self.templates.get_template(&self.layouts[page_id])?;
         let summaries = |page_ids: &[PageId]| {
@@ -686,10 +744,7 @@ impl Site {
             taxonomy => Value::from(()),
             term => Value::from(()),
         };
-        template.render(page_context).map_err(|error| {
-            let message = format!("{}: {}", source_path.display(), template_error(&error));
-            message.into()
-        })
+        Ok(template.render(page_context)?)
     }
 }
 
@@ -714,7 +769,7 @@ struct TemplateLookups {
 fn collection_feeds(
     config: &SiteConfig,
     index: &SiteIndex,
-    members: &std::collections::BTreeMap<String, Vec<PageId>>,
+    members: &BTreeMap<String, Vec<PageId>>,
     page_url: &dyn Fn(&ContentPage) -> String,
     rendered_markdown: &[RenderedMarkdown],
 ) -> Vec<GeneratedFile> {
@@ -964,6 +1019,16 @@ fn format_value(
 /// imported template arrives wrapped as "could not render include", and the real problem, with
 /// its template and line, is only in the innermost cause.
 fn template_error(error: &minijinja::Error) -> ContentError {
+    let (mut message, details) = describe_template_error(error);
+    if !details.is_empty() {
+        message = format!("{message}\n{details}");
+    }
+    ContentError::Template { message }
+}
+
+/// A template error's message with its chain of causes, and separately the source snippet of
+/// the innermost template, which can show values that differ from page to page.
+fn describe_template_error(error: &minijinja::Error) -> (String, String) {
     let mut message = error.to_string();
     let mut innermost = error;
     let mut cause = std::error::Error::source(error);
@@ -974,11 +1039,23 @@ fn template_error(error: &minijinja::Error) -> ContentError {
         }
         cause = current.source();
     }
-    let debug_info = innermost.display_debug_info().to_string();
-    if !debug_info.is_empty() {
-        message = format!("{message}\n{debug_info}");
+    (message, innermost.display_debug_info().to_string())
+}
+
+/// Why a page failed to render.
+#[derive(Debug)]
+struct RenderFailure {
+    /// The same for every page that a shared layout breaks in the same way.
+    message: String,
+    /// The template snippet with the page's own values, shown for one page of a group.
+    details: String,
+}
+
+impl From<minijinja::Error> for RenderFailure {
+    fn from(error: minijinja::Error) -> Self {
+        let (message, details) = describe_template_error(&error);
+        Self { message, details }
     }
-    ContentError::Template { message }
 }
 
 /// Site configuration as exposed to templates as `site`.
