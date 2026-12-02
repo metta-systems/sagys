@@ -2,6 +2,7 @@
 
 use {
     crate::{
+        aliases::{Redirect, alias_output},
         assets::{AssetFile, discover_assets, find_collisions},
         collections::collection_members,
         config::SiteConfig,
@@ -40,6 +41,8 @@ pub struct Site {
     templates: Environment<'static>,
     /// Content assets followed by static files.
     assets: Vec<AssetFile>,
+    /// Redirect pages for every page's aliases.
+    redirects: Vec<Redirect>,
     /// What Markdown links may point to.
     link_targets: Arc<LinkTargets>,
 }
@@ -90,9 +93,24 @@ impl Site {
                 )
             })
             .collect();
+        let redirects: Vec<_> = pages
+            .iter()
+            .flat_map(|page| {
+                page.metadata.aliases.iter().map(|alias| Redirect {
+                    output: alias_output(alias).expect("aliases are validated with the metadata"),
+                    target_url: route_url(page.route_path.as_deref()),
+                    source: content_root.join(&page.source),
+                })
+            })
+            .collect();
         let outputs = page_outputs
             .iter()
             .map(|(output, source)| (output.as_str(), source.as_path()))
+            .chain(
+                redirects
+                    .iter()
+                    .map(|redirect| (redirect.output.as_str(), redirect.source.as_path())),
+            )
             .chain(
                 assets
                     .iter()
@@ -158,6 +176,7 @@ impl Site {
             site: site_value(&config),
             templates,
             assets,
+            redirects,
             link_targets,
         })
     }
@@ -166,7 +185,11 @@ impl Site {
         &self.assets
     }
 
-    /// The source file of every page and HTML asset, by output path.
+    pub fn redirects(&self) -> &[Redirect] {
+        &self.redirects
+    }
+
+    /// The source file of every page, redirect and HTML asset, by output path.
     pub fn output_sources(&self) -> HashMap<String, PathBuf> {
         let pages = self.index.pages().iter().map(|page| {
             let output = route_output(page.route_path.as_deref());
@@ -177,7 +200,11 @@ impl Site {
             .iter()
             .filter(|asset| asset.output.ends_with(".html"))
             .map(|asset| (asset.output.clone(), asset.source.clone()));
-        pages.chain(html_assets).collect()
+        let redirects = self
+            .redirects
+            .iter()
+            .map(|redirect| (redirect.output.clone(), redirect.source.clone()));
+        pages.chain(redirects).chain(html_assets).collect()
     }
 
     pub fn into_route(self) -> ContentRoute {

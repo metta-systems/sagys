@@ -177,7 +177,7 @@ impl ImageComponent for PageImages {
 }
 
 /// Escape text for an HTML attribute value.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
         match character {

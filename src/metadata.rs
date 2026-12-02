@@ -1,6 +1,7 @@
 //! KDL frontmatter: splitting it from Markdown and parsing it into typed metadata.
 
 use {
+    crate::aliases::alias_output,
     crate::kdl_fields::{
         SourceError, boolean, integer, node_error, single, string, strings, syntax_error, value_map,
     },
@@ -101,7 +102,7 @@ fn parse_metadata(frontmatter: &str) -> Result<Metadata, SourceError> {
             "weight" => metadata.weight = Some(integer(node)?),
             "tags" => metadata.tags = strings(node)?,
             "draft" => metadata.draft = boolean(node)?,
-            "aliases" => metadata.aliases = strings(node)?,
+            "aliases" => metadata.aliases = aliases(node)?,
             "extra" => metadata.extra = value_map(node)?,
             _ => {
                 return Err(node_error(
@@ -117,6 +118,16 @@ fn parse_metadata(frontmatter: &str) -> Result<Metadata, SourceError> {
         return Err(SourceError::new(0, message));
     }
     Ok(metadata)
+}
+
+/// Old site paths that redirect to the page.
+fn aliases(node: &KdlNode) -> Result<Vec<String>, SourceError> {
+    let aliases = strings(node)?;
+    for alias in &aliases {
+        alias_output(alias)
+            .map_err(|problem| node_error(node, &format!("entry {alias:?} {problem}")))?;
+    }
+    Ok(aliases)
 }
 
 /// A replacement for the last URL segment of the page.
@@ -253,6 +264,10 @@ extra logo="logo.svg" {
         assert!(message("title \"a\"\nextra \"x\"").contains("cannot mix"));
         assert!(message("title \"a\"\nextra a=1 { a 2; }").contains("`a` more than once"));
         assert!(message("title \"a\"\nextra { empty; }").contains("has no value"));
+        assert!(
+            message("title \"a\"\naliases \"/ok/\" \"../bad/\"")
+                .contains("`aliases` entry \"../bad/\" must be a site path")
+        );
         for slug in ["", "a/b", "a\\\\b", "..", ".hidden", "_private", " padded"] {
             let error = message(&format!("title \"a\"\nslug \"{slug}\""));
             assert!(

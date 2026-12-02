@@ -1,0 +1,98 @@
+//! Aliases: redirect pages at a page's old URLs.
+
+mod common;
+
+use common::{Site, page};
+
+#[test]
+fn aliases_redirect_to_the_current_url() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ page.title }}"),
+        ("index.md", &page("Home", "", "")),
+        (
+            "products/metta/index.md",
+            &page(
+                "Metta",
+                "slug \"metta-os\"\naliases \"/metta/\" \"/2019/metta.html\"",
+                "",
+            ),
+        ),
+    ]);
+    site.build().unwrap();
+
+    for redirect in ["metta/index.html", "2019/metta.html"] {
+        let html = site.output(redirect);
+        assert!(
+            html.contains(r#"<meta http-equiv="refresh" content="0; url=/products/metta-os/">"#),
+            "{redirect}: {html}"
+        );
+        assert!(
+            html.contains(r#"<link rel="canonical" href="/products/metta-os/">"#),
+            "{html}"
+        );
+    }
+    assert_eq!(site.output("products/metta-os/index.html"), "Metta");
+}
+
+#[test]
+fn aliases_colliding_with_pages_or_each_other_are_errors() {
+    let page_collision = Site::new(&[
+        ("_layout.html", ""),
+        ("index.md", &page("Home", "", "")),
+        ("about.md", &page("About", "", "")),
+        ("team.md", &page("Team", "aliases \"/about/\"", "")),
+    ]);
+    let error = page_collision.build().unwrap_err();
+    assert!(
+        error.contains("`about/index.html` is produced by both"),
+        "{error}"
+    );
+
+    let alias_collision = Site::new(&[
+        ("_layout.html", ""),
+        ("index.md", &page("Home", "", "")),
+        ("a.md", &page("A", "aliases \"/old/\"", "")),
+        ("b.md", &page("B", "aliases \"/old\"", "")),
+    ]);
+    let error = alias_collision.build().unwrap_err();
+    assert!(
+        error.contains("`old/index.html` is produced by both"),
+        "{error}"
+    );
+}
+
+#[test]
+fn invalid_aliases_point_at_the_frontmatter_line() {
+    let site = Site::new(&[
+        ("_layout.html", ""),
+        (
+            "index.md",
+            &page(
+                "Home",
+                "aliases \"/fine/\" \"https://elsewhere.example/\"",
+                "",
+            ),
+        ),
+    ]);
+    let error = site.build().unwrap_err();
+    assert!(
+        error.contains(
+            "index.md:3:1: `aliases` entry \"https://elsewhere.example/\" must be a site path"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn drafts_publish_no_aliases() {
+    let site = Site::new(&[
+        ("_layout.html", ""),
+        ("index.md", &page("Home", "", "")),
+        (
+            "soon.md",
+            &page("Soon", "draft #true\naliases \"/coming/\"", ""),
+        ),
+    ]);
+    site.build().unwrap();
+    assert!(!site.has_output("coming/index.html"));
+}
