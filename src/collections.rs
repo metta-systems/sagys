@@ -170,7 +170,8 @@ mod tests {
                 path: "blog".to_owned(),
                 sort,
                 page_size: None,
-                feed: None,
+                rss: None,
+                atom: None,
             }],
             ..SiteConfig::default()
         }

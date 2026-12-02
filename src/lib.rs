@@ -3,6 +3,7 @@ pub mod assets;
 pub mod collections;
 pub mod config;
 pub mod content;
+pub mod feeds;
 pub mod index;
 pub mod kdl_fields;
 pub mod links;
@@ -56,6 +57,7 @@ pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), 
     let site = rendering::Site::load(config, &content_root, &options.static_dir, maudit::is_dev())?;
     let assets = site.assets().to_vec();
     let redirects = site.redirects().to_vec();
+    let feeds = site.feeds().to_vec();
     let sources = site.output_sources();
     let staging = publish::staging_dir(&options.cache_dir);
     // An empty path never exists, which turns Maudit's own static copying off.
@@ -77,6 +79,15 @@ pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), 
     .map_err(|error| unchanged(&error))?;
     assets::copy_assets(&assets, &staging)?;
     aliases::write_redirects(&redirects, &staging)?;
+    for feed in &feeds {
+        let destination = staging.join(&feed.output);
+        let written = std::fs::create_dir_all(destination.parent().expect("outputs have a parent"))
+            .and_then(|()| std::fs::write(&destination, &feed.contents));
+        written.map_err(|error| content::ContentError::Copy {
+            path: destination,
+            source: error,
+        })?;
+    }
     validation::check_output(&staging, &sources, &base_path)
         .map_err(|errors| unchanged(&errors))?;
     publish::publish(&staging, &output_dir)?;

@@ -2,10 +2,12 @@ site {
     title "Fixture site"
     description "Every content type sagys supports"
     base-url "https://example.com/"
+    author "Ada"
 }
 
 collection "blog" {
     path "blog"
     page-size 10
-    feed "blog/rss.xml"
+    rss "blog/rss.xml"
+    atom "blog/atom.xml"
 }

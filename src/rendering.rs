@@ -7,6 +7,7 @@ use {
         collections::{Pagination, collection_members, paginated_route_path, paginations},
         config::SiteConfig,
         content::{ContentError, ContentErrors, ContentPage, load_content},
+        feeds::{FeedChannel, FeedEntry, FeedFile, absolute_url, atom, rss},
         index::{PageId, SiteIndex},
         links::{LinkTargets, markdown_options, normalize},
         routing::{ContentRoute, route_output, route_url},
@@ -56,6 +57,8 @@ pub struct Site {
     assets: Vec<AssetFile>,
     /// Redirect pages for every page's aliases.
     redirects: Vec<Redirect>,
+    /// RSS and Atom feeds of collections.
+    feeds: Vec<FeedFile>,
     /// What Markdown links may point to.
     link_targets: Arc<LinkTargets>,
 }
@@ -123,6 +126,11 @@ impl Site {
                 )
             })
             .collect();
+        let feeds = collection_feeds(&config, &index, &collections, &page_url);
+        let config_path = content_root
+            .parent()
+            .unwrap_or(Path::new(""))
+            .join("site.kdl");
         let redirects: Vec<_> = pages
             .iter()
             .flat_map(|page| {
@@ -145,6 +153,11 @@ impl Site {
                 assets
                     .iter()
                     .map(|asset| (asset.output.as_str(), asset.source.as_path())),
+            )
+            .chain(
+                feeds
+                    .iter()
+                    .map(|feed| (feed.output.as_str(), config_path.as_path())),
             );
         errors.extend(find_collisions(outputs));
 
@@ -211,6 +224,7 @@ impl Site {
             templates,
             assets,
             redirects,
+            feeds,
             link_targets,
         })
     }
@@ -221,6 +235,10 @@ impl Site {
 
     pub fn redirects(&self) -> &[Redirect] {
         &self.redirects
+    }
+
+    pub fn feeds(&self) -> &[FeedFile] {
+        &self.feeds
     }
 
     /// The source file of every page, redirect and HTML asset, by output path.
@@ -358,6 +376,80 @@ struct TemplateLookups {
     summaries_by_source: HashMap<String, Value>,
     /// Member summaries of each collection, in collection order.
     collections: HashMap<String, Value>,
+}
+
+/// The RSS and Atom files of every collection that asks for them.
+///
+/// Entries use only frontmatter dates: an entry's updated time is its `updated` field or else its
+/// `date`, never the file's modification time, which a fresh checkout would reset.
+fn collection_feeds(
+    config: &SiteConfig,
+    index: &SiteIndex,
+    members: &std::collections::BTreeMap<String, Vec<PageId>>,
+    page_url: &dyn Fn(&ContentPage) -> String,
+) -> Vec<FeedFile> {
+    let mut feeds = Vec::new();
+    for collection in &config.collections {
+        if collection.rss.is_none() && collection.atom.is_none() {
+            continue;
+        }
+        let base_url = config
+            .base_url
+            .as_deref()
+            .expect("feeds require base-url, checked in site.kdl");
+        let base_path = config.base_path();
+        let hub = index
+            .find_by_source(&Path::new(&collection.path).join("index.md"))
+            .map(|hub| index.page(hub));
+        let entries: Vec<_> = members[&collection.name]
+            .iter()
+            .map(|&page_id| {
+                let page = index.page(page_id);
+                let published = page.metadata.date.expect("collection members have a date");
+                FeedEntry {
+                    title: page.metadata.title.clone(),
+                    url: absolute_url(base_url, &page_url(page)),
+                    published,
+                    updated: page.metadata.updated.unwrap_or(published),
+                    description: page.metadata.description.clone(),
+                }
+            })
+            .collect();
+        let channel = |output: &str| FeedChannel {
+            title: match hub {
+                Some(hub) => format!("{} · {}", hub.metadata.title, config.title),
+                None => config.title.clone(),
+            },
+            description: config
+                .description
+                .clone()
+                .unwrap_or_else(|| config.title.clone()),
+            author: config
+                .author
+                .clone()
+                .unwrap_or_else(|| config.title.clone()),
+            link: absolute_url(
+                base_url,
+                &hub.map_or_else(|| format!("{base_path}/"), page_url),
+            ),
+            self_url: absolute_url(base_url, &format!("{base_path}/{output}")),
+        };
+        if let Some(output) = &collection.rss {
+            let contents = rss(&channel(output), &entries);
+            feeds.push(FeedFile {
+                output: output.clone(),
+                contents,
+            });
+        }
+        if let Some(output) = &collection.atom {
+            let contents = atom(&channel(output), &entries);
+            feeds.push(FeedFile {
+                output: output.clone(),
+                contents,
+            });
+        }
+    }
+    feeds
 }
 
 /// The content page a render target shows.
@@ -504,8 +596,25 @@ fn template_error(error: &minijinja::Error) -> ContentError {
 
 /// Site configuration as exposed to templates as `site`.
 fn site_value(config: &SiteConfig) -> Value {
+    let base_path = config.base_path();
+    let feed_url = |output: &Option<String>| {
+        output
+            .as_ref()
+            .map(|output| format!("{base_path}/{output}"))
+    };
+    let feeds: Vec<_> = config
+        .collections
+        .iter()
+        .map(|collection| {
+            let urls =
+                context! { rss => feed_url(&collection.rss), atom => feed_url(&collection.atom) };
+            (collection.name.clone(), urls)
+        })
+        .collect();
     context! {
-        base_path => config.base_path(),
+        base_path => base_path.clone(),
+        author => config.author.clone(),
+        feeds => Value::from_pairs(feeds),
         title => config.title.clone(),
         description => config.description.clone(),
         base_url => config.base_url.clone(),

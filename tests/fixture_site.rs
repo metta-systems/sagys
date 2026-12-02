@@ -34,8 +34,10 @@ fn builds_every_page_and_asset_at_its_url() {
     assert_eq!(
         paths,
         [
+            "blog/atom.xml",
             "blog/first-post/index.html",
             "blog/index.html",
+            "blog/rss.xml",
             "blog/second-post/index.html",
             "favicon.ico",
             "index.html",
@@ -59,6 +61,25 @@ fn builds_every_page_and_asset_at_its_url() {
         blog.contains(r#"<li><a href="/blog/second-post/">Second post</a></li><li><a href="/blog/first-post/">First post</a></li>"#),
         "{blog}"
     );
+    assert!(
+        blog.contains(r#"<link rel="alternate" type="application/rss+xml" href="/blog/rss.xml">"#),
+        "{blog}"
+    );
+    let rss = text(&outputs, "blog/rss.xml");
+    let second = rss
+        .find("<link>https://example.com/blog/second-post/</link>")
+        .unwrap();
+    let first = rss
+        .find("<link>https://example.com/blog/first-post/</link>")
+        .unwrap();
+    assert!(second < first, "newest first: {rss}");
+    let atom = text(&outputs, "blog/atom.xml");
+    assert!(
+        atom.contains("<title>Blog · Fixture site</title>"),
+        "{atom}"
+    );
+    assert!(atom.contains("<author><name>Ada</name></author>"), "{atom}");
+
     let catalog = text(&outputs, "products/index.html");
     let metta = catalog.find("<h2>Metta</h2>").unwrap();
     let alpha = catalog.find("<h2>Alpha</h2>").unwrap();

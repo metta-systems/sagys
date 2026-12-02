@@ -23,6 +23,8 @@ use {
 pub struct SiteConfig {
     pub title: String,
     pub description: Option<String>,
+    /// Named as the author of feeds; feeds fall back to the site title.
+    pub author: Option<String>,
     /// Absolute `http(s)` URL without a trailing slash, such as `https://example.com/blog`.
     pub base_url: Option<String>,
     /// Arbitrary site data, available to templates as is.
@@ -38,8 +40,10 @@ pub struct CollectionConfig {
     pub path: String,
     pub sort: CollectionSort,
     pub page_size: Option<usize>,
-    /// Output-relative path of the feed, such as `blog/rss.xml`.
-    pub feed: Option<String>,
+    /// Output-relative path of the RSS 2.0 feed, such as `blog/rss.xml`.
+    pub rss: Option<String>,
+    /// Output-relative path of the Atom feed, such as `blog/atom.xml`.
+    pub atom: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -88,6 +92,8 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
     let mut config = SiteConfig::default();
     let mut site_node = None;
     let mut collection_names = HashSet::new();
+    // Where the first feed is declared, to point at it if `base-url` is missing.
+    let mut first_feed_offset = None;
     for node in document.nodes() {
         match node.name().value() {
             "site" => {
@@ -97,7 +103,8 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
                 parse_site(node, &mut config)?;
             }
             "collection" => {
-                let collection = parse_collection(node)?;
+                let (collection, feed_offset) = parse_collection(node)?;
+                first_feed_offset = first_feed_offset.or(feed_offset);
                 if !collection_names.insert(collection.name.clone()) {
                     let message = format!("`{}` is defined more than once", collection.name);
                     return Err(node_error(node, &message));
@@ -119,6 +126,12 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
             "a `site` section with a `title` is required",
         ));
     }
+    if let Some(offset) = first_feed_offset
+        && config.base_url.is_none()
+    {
+        let message = "feeds need absolute URLs: set `base-url` in the `site` section";
+        return Err(SourceError::new(offset, message));
+    }
     Ok(config)
 }
 
@@ -127,6 +140,7 @@ fn parse_site(node: &KdlNode, config: &mut SiteConfig) -> Result<(), SourceError
         match field.name().value() {
             "title" => config.title = string(field)?,
             "description" => config.description = Some(string(field)?),
+            "author" => config.author = Some(string(field)?),
             "base-url" => config.base_url = Some(base_url(field)?),
             "extra" => config.extra = value_map(field)?,
             _ => {
@@ -143,7 +157,8 @@ fn parse_site(node: &KdlNode, config: &mut SiteConfig) -> Result<(), SourceError
     Ok(())
 }
 
-fn parse_collection(node: &KdlNode) -> Result<CollectionConfig, SourceError> {
+/// A collection, and the offset of its first feed field if it has one.
+fn parse_collection(node: &KdlNode) -> Result<(CollectionConfig, Option<usize>), SourceError> {
     let name = match node.entries() {
         [entry] if entry.name().is_none() => entry.value().as_string(),
         _ => None,
@@ -158,24 +173,36 @@ fn parse_collection(node: &KdlNode) -> Result<CollectionConfig, SourceError> {
     let mut path = None;
     let mut sort = CollectionSort::default();
     let mut page_size = None;
-    let mut feed = None;
+    let mut rss = None;
+    let mut atom = None;
+    let mut feed_offset = None;
     for field in section_fields(node)? {
         match field.name().value() {
             "path" => path = Some(relative_path(field, false)?),
             "sort" => sort = collection_sort(field)?,
             "page-size" => page_size = Some(positive(field)?),
-            "feed" => feed = Some(relative_path(field, true)?),
+            "rss" | "atom" => {
+                let feed = Some(relative_path(field, true)?);
+                feed_offset = feed_offset.or(Some(field.name().span().offset()));
+                if field.name().value() == "rss" {
+                    rss = feed;
+                } else {
+                    atom = feed;
+                }
+            }
             _ => return Err(node_error(field, "is not a known collection field")),
         }
     }
 
-    Ok(CollectionConfig {
+    let collection = CollectionConfig {
         name: name.to_owned(),
         path: path.ok_or_else(|| node_error(node, "needs a `path`"))?,
         sort,
         page_size,
-        feed,
-    })
+        rss,
+        atom,
+    };
+    Ok((collection, feed_offset))
 }
 
 /// The child nodes of a section, each allowed once.
@@ -261,14 +288,16 @@ site {
     base-url "https://example.com/"
     title "My website"
     description "Notes and products"
-    extra author="Ada"
+    author "Ada"
+    extra theme="dark"
 }
 
 collection "blog" {
     path "blog/"
     sort "date-desc"
     page-size 10
-    feed "blog/rss.xml"
+    rss "blog/rss.xml"
+    atom "blog/atom.xml"
 }
 
 collection "notes" {
@@ -282,7 +311,8 @@ collection "notes" {
         assert_eq!(config.title, "My website");
         assert_eq!(config.description.as_deref(), Some("Notes and products"));
         assert_eq!(config.base_url.as_deref(), Some("https://example.com"));
-        assert_eq!(config.extra["author"].as_str(), Some("Ada"));
+        assert_eq!(config.author.as_deref(), Some("Ada"));
+        assert_eq!(config.extra["theme"].as_str(), Some("dark"));
         assert_eq!(
             config.collections,
             [
@@ -291,14 +321,16 @@ collection "notes" {
                     path: "blog".to_owned(),
                     sort: CollectionSort::DateDescending,
                     page_size: Some(10),
-                    feed: Some("blog/rss.xml".to_owned()),
+                    rss: Some("blog/rss.xml".to_owned()),
+                    atom: Some("blog/atom.xml".to_owned()),
                 },
                 CollectionConfig {
                     name: "notes".to_owned(),
                     path: "notes".to_owned(),
                     sort: CollectionSort::DateAscending,
                     page_size: None,
-                    feed: None,
+                    rss: None,
+                    atom: None,
                 },
             ]
         );
@@ -319,6 +351,31 @@ collection "notes" {
         assert_eq!(
             config.base_url.as_deref(),
             Some("https://example.com/sub/dir")
+        );
+    }
+
+    #[test]
+    fn feeds_need_a_base_url() {
+        let error = parse_config("site { title \"a\"; }\ncollection \"blog\" {\n    path \"blog\"\n    atom \"blog/atom.xml\"\n}")
+            .unwrap_err();
+        assert!(
+            error.message.contains("set `base-url`"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            error.offset,
+            "site { title \"a\"; }\ncollection \"blog\" {\n    path \"blog\"\n    ".len()
+        );
+
+        let old_name = parse_config(
+            "site { title \"a\"; base-url \"https://e.com\"; }\ncollection \"blog\" { path \"blog\"; feed \"x.xml\"; }",
+        );
+        assert!(
+            old_name
+                .unwrap_err()
+                .message
+                .contains("not a known collection field")
         );
     }
 
@@ -408,7 +465,7 @@ collection "notes" {
         }
         for feed in ["/rss.xml", "blog/", "../rss.xml"] {
             let error = collection_error(&format!(
-                "collection \"blog\" {{ path \"blog\"; feed \"{feed}\"; }}"
+                "collection \"blog\" {{ path \"blog\"; rss \"{feed}\"; }}"
             ));
             assert!(error.contains("relative file path"), "{feed:?}: {error}");
         }
