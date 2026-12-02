@@ -3,6 +3,7 @@
 use {
     crate::{
         assets::{AssetFile, discover_assets, find_collisions},
+        collections::collection_members,
         config::SiteConfig,
         content::{ContentError, ContentErrors, ContentPage, load_content},
         index::{PageId, SiteIndex},
@@ -14,7 +15,7 @@ use {
         escape_formatter, path_loader,
     },
     std::{
-        collections::HashSet,
+        collections::{HashMap, HashSet},
         error::Error,
         fmt::Write,
         path::{Component, Path, PathBuf},
@@ -48,18 +49,22 @@ impl Site {
         static_dir: &Path,
         include_drafts: bool,
     ) -> Result<Self, ContentErrors> {
-        let index =
-            SiteIndex::build(load_content(content_root)?, include_drafts).map_err(|errors| {
-                let in_content_root = |error| match error {
-                    ContentError::Page { path, message } => ContentError::Page {
-                        path: content_root.join(path),
-                        message,
-                    },
-                    other => other,
-                };
-                ContentErrors(errors.into_iter().map(in_content_root).collect())
-            })?;
+        // Index and collection errors name content-relative sources.
+        let in_content_root = |errors: Vec<ContentError>| {
+            let in_content_root = |error| match error {
+                ContentError::Page { path, message } => ContentError::Page {
+                    path: content_root.join(path),
+                    message,
+                },
+                other => other,
+            };
+            ContentErrors(errors.into_iter().map(in_content_root).collect())
+        };
+        let index = SiteIndex::build(load_content(content_root)?, include_drafts)
+            .map_err(in_content_root)?;
+        let collections = collection_members(&index, &config).map_err(in_content_root)?;
         let pages = index.pages();
+        let summaries: Vec<_> = pages.iter().map(page_value).collect();
         let content_assets = discover_assets(content_root, true);
         let static_assets = discover_assets(static_dir, false);
         let (assets, mut errors) = match (content_assets, static_assets) {
@@ -92,8 +97,26 @@ impl Site {
             );
         errors.extend(find_collisions(outputs));
 
-        let published_assets = assets.iter().map(|asset| asset.output.clone()).collect();
-        let templates = template_environment(content_root, Arc::new(published_assets));
+        let lookups = TemplateLookups {
+            published_assets: assets.iter().map(|asset| asset.output.clone()).collect(),
+            pages_by_source: pages
+                .iter()
+                .zip(&summaries)
+                .map(|(page, summary)| {
+                    let source = slash_separated(&page.source);
+                    let url = route_url(page.route_path.as_deref());
+                    (source, (url, summary.clone()))
+                })
+                .collect(),
+            collections: collections
+                .iter()
+                .map(|(name, members)| {
+                    let members = members.iter().map(|&page_id| summaries[page_id].clone());
+                    (name.clone(), Value::from(members.collect::<Vec<_>>()))
+                })
+                .collect(),
+        };
+        let templates = template_environment(content_root, Arc::new(lookups));
 
         let mut layouts = Vec::new();
         let mut checked_layouts = HashSet::new();
@@ -118,7 +141,6 @@ impl Site {
         if !errors.is_empty() {
             return Err(ContentErrors(errors));
         }
-        let summaries = pages.iter().map(page_value).collect();
         Ok(Self {
             content_root: content_root.to_owned(),
             index,
@@ -179,27 +201,83 @@ impl Site {
     }
 }
 
+/// What the template helpers look up, built once per site.
+struct TemplateLookups {
+    /// Output paths of published assets.
+    published_assets: HashSet<String>,
+    /// URL and summary of each published page, by `/`-separated source path.
+    pages_by_source: HashMap<String, (String, Value)>,
+    /// Member summaries of each collection, in collection order.
+    collections: HashMap<String, Value>,
+}
+
 fn template_environment(
     content_root: &Path,
-    published_assets: Arc<HashSet<String>>,
+    lookups: Arc<TemplateLookups>,
 ) -> Environment<'static> {
     let mut templates = Environment::new();
     templates.set_loader(path_loader(content_root));
     templates.set_undefined_behavior(UndefinedBehavior::Strict);
     templates.set_formatter(format_value);
+
+    let asset_lookups = Arc::clone(&lookups);
     templates.add_function("asset", move |state: &State, path: &str| {
-        asset_url(&published_assets, state.name(), path)
+        let template_name = state.name();
+        resolve_reference(template_name, path)
+            .filter(|output| asset_lookups.published_assets.contains(output))
+            .map(|output| format!("/{output}"))
+            .ok_or_else(|| missing("asset", path, template_name, "is not a published file"))
+    });
+
+    let url_lookups = Arc::clone(&lookups);
+    templates.add_function("url", move |state: &State, reference: &str| {
+        // Keep a fragment or query, as in `url("/blog/index.md#latest")`.
+        let suffix_start = reference.find(['#', '?']).unwrap_or(reference.len());
+        let (path, suffix) = reference.split_at(suffix_start);
+        let (url, _) = find_page(&url_lookups, state.name(), path)?;
+        Ok::<_, minijinja::Error>(format!("{url}{suffix}"))
+    });
+
+    let page_lookups = Arc::clone(&lookups);
+    templates.add_function("page_by_path", move |state: &State, path: &str| {
+        find_page(&page_lookups, state.name(), path).map(|(_, summary)| summary.clone())
+    });
+
+    templates.add_function("collection", move |name: &str| {
+        lookups.collections.get(name).cloned().ok_or_else(|| {
+            let mut known: Vec<_> = lookups.collections.keys().map(String::as_str).collect();
+            known.sort_unstable();
+            let message = format!(
+                "collection `{name}` is not defined in site.kdl (defined: {})",
+                if known.is_empty() {
+                    "none".to_owned()
+                } else {
+                    known.join(", ")
+                }
+            );
+            minijinja::Error::new(ErrorKind::InvalidOperation, message)
+        })
     });
     templates
 }
 
-/// The URL of a published asset. A relative path is resolved against the directory of the
-/// template that calls `asset()`, a leading `/` against the content root or static directory.
-fn asset_url(
-    published_assets: &HashSet<String>,
+/// The URL and summary of the published page with a source path.
+fn find_page<'lookups>(
+    lookups: &'lookups TemplateLookups,
     template_name: &str,
     path: &str,
-) -> Result<String, minijinja::Error> {
+) -> Result<&'lookups (String, Value), minijinja::Error> {
+    resolve_reference(template_name, path)
+        .and_then(|source| lookups.pages_by_source.get(&source))
+        .ok_or_else(|| {
+            let problem = "is not a published page (drafts are published only under `maudit dev`)";
+            missing("page", path, template_name, problem)
+        })
+}
+
+/// Resolve a path from a template: relative to the template's directory, or to the content root
+/// with a leading `/`. `None` if it leaves the content root.
+fn resolve_reference(template_name: &str, path: &str) -> Option<String> {
     let (base, relative) = match path.strip_prefix('/') {
         Some(root_relative) => (Path::new(""), root_relative),
         None => (
@@ -207,15 +285,12 @@ fn asset_url(
             path,
         ),
     };
-    let output = normalize(&base.join(relative))
-        .map(|resolved| slash_separated(&resolved))
-        .filter(|output| published_assets.contains(output))
-        .ok_or_else(|| {
-            let message =
-                format!("asset `{path}` (from `{template_name}`) is not a published file");
-            minijinja::Error::new(ErrorKind::InvalidOperation, message)
-        })?;
-    Ok(format!("/{output}"))
+    normalize(&base.join(relative)).map(|resolved| slash_separated(&resolved))
+}
+
+fn missing(kind: &str, path: &str, template_name: &str, problem: &str) -> minijinja::Error {
+    let message = format!("{kind} `{path}` (from `{template_name}`) {problem}");
+    minijinja::Error::new(ErrorKind::InvalidOperation, message)
 }
 
 /// Like MiniJinja's default, but `none` prints nothing and HTML escaping leaves `/` alone, so
@@ -274,7 +349,7 @@ fn page_value(page: &ContentPage) -> Value {
         title => metadata.title.clone(),
         description => metadata.description.clone(),
         date => timestamp(metadata.date),
-        updated => timestamp(metadata.updated),
+        updated => timestamp(page.updated()),
         weight => metadata.weight,
         tags => metadata.tags.clone(),
         draft => metadata.draft,

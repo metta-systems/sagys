@@ -1,0 +1,199 @@
+//! The `url`, `page_by_path` and `collection` template helpers.
+
+mod common;
+
+use common::{Site, page};
+
+const BLOG_CONFIG: &str = r#"site { title "Site"; }
+collection "blog" { path "blog"; }
+collection "changelog" { path "products/metta/changes"; sort "date-asc"; }"#;
+
+fn dated(title: &str, date: &str) -> String {
+    page(title, &format!("date \"{date}\""), "")
+}
+
+#[test]
+fn url_resolves_source_paths_to_page_urls() {
+    let site = Site::new(&[
+        (
+            "_layout.html",
+            r#"{{ url("/blog/index.md") }} {{ url("about.md") }} {{ url("/products/metta/index.md#install") }} {{ url("/about.md?ref=nav") }}"#,
+        ),
+        ("index.md", &page("Home", "", "")),
+        ("about.md", &page("About", "slug \"about-me\"", "")),
+        ("blog/index.md", &page("Blog", "", "")),
+        ("products/metta/index.md", &page("Metta", "", "")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(
+        site.output("index.html"),
+        "/blog/ /about-me/ /products/metta/#install /about-me/?ref=nav"
+    );
+}
+
+#[test]
+fn relative_urls_resolve_from_the_calling_template() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ content }}"),
+        (
+            "products/metta/_layout.html",
+            r#"{{ url("index.md") }} {{ url("architecture/scheduling.md") }} {{ url("../index.md") }}"#,
+        ),
+        ("index.md", &page("Home", "", "")),
+        ("products/index.md", &page("Products", "", "")),
+        ("products/metta/index.md", &page("Metta", "", "")),
+        (
+            "products/metta/architecture/scheduling.md",
+            &page("Scheduling", "", ""),
+        ),
+    ]);
+    site.build().unwrap();
+
+    // The same layout gives the same URLs on every page it renders.
+    let expected = "/products/metta/ /products/metta/architecture/scheduling/ /products/";
+    assert_eq!(site.output("products/metta/index.html"), expected);
+    assert_eq!(
+        site.output("products/metta/architecture/scheduling/index.html"),
+        expected
+    );
+}
+
+#[test]
+fn missing_and_draft_pages_fail_the_build() {
+    for (reference, culprit) in [
+        ("/missing.md", "/missing.md"),
+        ("/draft.md", "/draft.md"),
+        ("../outside.md", "../outside.md"),
+        ("/blog/", "/blog/"),
+    ] {
+        let site = Site::new(&[
+            ("_layout.html", &format!(r#"{{{{ url("{reference}") }}}}"#)),
+            ("index.md", &page("Home", "", "")),
+            ("draft.md", &page("Draft", "draft #true", "")),
+            ("blog/index.md", &page("Blog", "", "")),
+        ]);
+        let error = site.build().unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "page `{culprit}` (from `_layout.html`) is not a published page"
+            )),
+            "{reference}: {error}"
+        );
+    }
+}
+
+#[test]
+fn page_by_path_returns_a_page_summary() {
+    let site = Site::new(&[
+        (
+            "_layout.html",
+            r#"{% set metta = page_by_path("/products/metta/index.md") %}{{ metta.title }} {{ metta.url }} {{ metta.extra.logo }}"#,
+        ),
+        ("index.md", &page("Home", "", "")),
+        (
+            "products/metta/index.md",
+            &page("Metta", "extra logo=\"logo.svg\"", ""),
+        ),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(site.output("index.html"), "Metta /products/metta/ logo.svg");
+}
+
+#[test]
+fn collections_list_dated_pages_in_order() {
+    let site = Site::new(&[
+        ("site.kdl", BLOG_CONFIG),
+        (
+            "_layout.html",
+            r#"{% for post in collection("blog") %}{{ post.title }}@{{ post.date[:10] }} {% endfor %}| {% for change in collection("changelog") %}{{ change.title }} {% endfor %}"#,
+        ),
+        ("index.md", &page("Home", "", "")),
+        ("blog/index.md", &page("Blog", "", "")),
+        ("blog/first.md", &dated("First", "2026-01-05")),
+        ("blog/2026/latest.md", &dated("Latest", "2026-11-30")),
+        ("blog/middle.md", &dated("Middle", "2026-06-15T08:00:00Z")),
+        (
+            "blog/hidden.md",
+            &page("Hidden", "date \"2026-12-01\"\ndraft #true", ""),
+        ),
+        ("products/metta/changes/v1.md", &dated("v1", "2025-01-01")),
+        ("products/metta/changes/v2.md", &dated("v2", "2026-01-01")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(
+        site.output("index.html"),
+        "Latest@2026-11-30 Middle@2026-06-15 First@2026-01-05 | v1 v2 "
+    );
+}
+
+#[test]
+fn collection_problems_are_reported() {
+    let undated = Site::new(&[
+        ("site.kdl", BLOG_CONFIG),
+        ("_layout.html", ""),
+        ("index.md", &page("Home", "", "")),
+        ("blog/no-date.md", &page("No date", "", "")),
+    ]);
+    let error = undated.build().unwrap_err();
+    assert!(
+        error.contains("no-date.md: is in collection `blog` and needs a `date`"),
+        "{error}"
+    );
+
+    let unknown = Site::new(&[
+        ("site.kdl", BLOG_CONFIG),
+        ("_layout.html", r#"{{ collection("news") }}"#),
+        ("index.md", &page("Home", "", "")),
+    ]);
+    let error = unknown.build().unwrap_err();
+    assert!(
+        error.contains("collection `news` is not defined in site.kdl (defined: blog, changelog)"),
+        "{error}"
+    );
+}
+
+/// Dates are needed only inside collections: product pages elsewhere build without one, and
+/// their `updated` comes from the file's modification time unless set explicitly.
+#[test]
+fn pages_outside_collections_need_no_date_and_take_updated_from_the_file() {
+    use std::{
+        fs::File,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    let site = Site::new(&[
+        ("site.kdl", BLOG_CONFIG),
+        (
+            "_layout.html",
+            "date=[{{ page.date }}] updated=[{{ page.updated }}]",
+        ),
+        ("index.md", &page("Home", "", "")),
+        ("blog/post.md", &dated("Post", "2026-01-05")),
+        ("products/metta/index.md", &page("Metta", "", "")),
+        (
+            "products/alpha/index.md",
+            &page("Alpha", "updated \"2026-03-04\"", ""),
+        ),
+    ]);
+    let metta_source = site.root.path().join("content/products/metta/index.md");
+    let modified = UNIX_EPOCH + Duration::from_secs(1_796_083_200) + Duration::from_millis(250);
+    File::options()
+        .write(true)
+        .open(&metta_source)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    site.build().unwrap();
+
+    assert_eq!(
+        site.output("products/metta/index.html"),
+        "date=[] updated=[2026-12-01T00:00:00Z]"
+    );
+    assert_eq!(
+        site.output("products/alpha/index.html"),
+        "date=[] updated=[2026-03-04T00:00:00Z]"
+    );
+}

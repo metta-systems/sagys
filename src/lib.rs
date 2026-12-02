@@ -1,4 +1,5 @@
 pub mod assets;
+pub mod collections;
 pub mod config;
 pub mod content;
 pub mod index;

@@ -11,6 +11,7 @@ use {
         path::{Path, PathBuf},
     },
     thiserror::Error,
+    time::OffsetDateTime,
     walkdir::WalkDir,
 };
 
@@ -23,6 +24,15 @@ pub struct ContentPage {
     pub metadata: Metadata,
     /// Markdown without frontmatter.
     pub markdown: String,
+    /// The source file's modification time, to the second, if the platform reports one.
+    pub modified: Option<OffsetDateTime>,
+}
+
+impl ContentPage {
+    /// The frontmatter `updated` value, or else the source file's modification time.
+    pub fn updated(&self) -> Option<OffsetDateTime> {
+        self.metadata.updated.or(self.modified)
+    }
 }
 
 #[derive(Debug, Error)]
@@ -131,11 +141,17 @@ fn load_page(content_root: &Path, path: &Path) -> Result<Option<ContentPage>, Co
         }
     })?;
 
+    let modified = fs::metadata(path)
+        .and_then(|file_metadata| file_metadata.modified())
+        .ok()
+        .and_then(|modified| OffsetDateTime::from(modified).replace_nanosecond(0).ok());
+
     Ok(Some(ContentPage {
         source: source.to_owned(),
         route_path,
         metadata,
         markdown: markdown.to_owned(),
+        modified,
     }))
 }
 
