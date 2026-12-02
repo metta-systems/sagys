@@ -113,6 +113,35 @@ fn template_errors_of_every_page_are_reported_together() {
 }
 
 #[test]
+fn errors_inside_included_templates_name_the_cause() {
+    let site = Site::new(&[
+        (
+            "_layout.html",
+            "{% include \"_header.html\" %}{{ content }}",
+        ),
+        (
+            "_header.html",
+            "<header>\n{% include \"_nav.html\" %}</header>",
+        ),
+        ("_nav.html", "<nav>\n{{ page.menu }}</nav>"),
+        ("index.md", &page("Home", "", "")),
+        (
+            "broken/_layout.html",
+            "{% include \"/broken/_footer.html\" %}",
+        ),
+        ("broken/_footer.html", "<footer>\n{% if %}</footer>"),
+        ("broken/page.md", &page("Broken", "", "")),
+    ]);
+    let error = site.build().unwrap_err();
+
+    assert!(error.contains("_header.html"), "{error}");
+    assert!(error.contains("menu"), "{error}");
+    assert!(error.contains("_nav.html:2"), "{error}");
+    assert!(error.contains("_footer.html:2"), "{error}");
+    assert!(error.contains("syntax error"), "{error}");
+}
+
+#[test]
 fn layout_problems_are_reported_before_building() {
     let site = Site::new(&[
         ("_layout.html", "line one\n{% if %}"),

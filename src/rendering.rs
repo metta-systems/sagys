@@ -960,9 +960,21 @@ fn format_value(
     Ok(())
 }
 
+/// Describes a template error with its whole chain of causes: an error inside an included or
+/// imported template arrives wrapped as "could not render include", and the real problem, with
+/// its template and line, is only in the innermost cause.
 fn template_error(error: &minijinja::Error) -> ContentError {
     let mut message = error.to_string();
-    let debug_info = error.display_debug_info().to_string();
+    let mut innermost = error;
+    let mut cause = std::error::Error::source(error);
+    while let Some(current) = cause {
+        message.push_str(&format!("\n  caused by: {current}"));
+        if let Some(template_cause) = current.downcast_ref::<minijinja::Error>() {
+            innermost = template_cause;
+        }
+        cause = current.source();
+    }
+    let debug_info = innermost.display_debug_info().to_string();
     if !debug_info.is_empty() {
         message = format!("{message}\n{debug_info}");
     }
