@@ -31,6 +31,17 @@ pub struct SiteConfig {
     pub extra: BTreeMap<String, Value>,
     /// In the order they are defined.
     pub collections: Vec<CollectionConfig>,
+    /// In the order they are defined.
+    pub taxonomies: Vec<TaxonomyConfig>,
+}
+
+/// A taxonomy such as tags: pages grouped by the terms they list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaxonomyConfig {
+    /// The frontmatter field holding the terms: `tags`, or a key of `extra` for other names.
+    pub name: String,
+    /// Content-relative directory of its pages and templates; the name by default.
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +103,7 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
     let mut config = SiteConfig::default();
     let mut site_node = None;
     let mut collection_names = HashSet::new();
+    let mut taxonomy_names = HashSet::new();
     // Where the first feed is declared, to point at it if `base-url` is missing.
     let mut first_feed_offset = None;
     for node in document.nodes() {
@@ -111,10 +123,18 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
                 }
                 config.collections.push(collection);
             }
+            "taxonomy" => {
+                let taxonomy = parse_taxonomy(node)?;
+                if !taxonomy_names.insert(taxonomy.name.clone()) {
+                    let message = format!("`{}` is defined more than once", taxonomy.name);
+                    return Err(node_error(node, &message));
+                }
+                config.taxonomies.push(taxonomy);
+            }
             _ => {
                 return Err(node_error(
                     node,
-                    "is not a known section; expected `site` or `collection`",
+                    "is not a known section; expected `site`, `collection` or `taxonomy`",
                 ));
             }
         }
@@ -203,6 +223,52 @@ fn parse_collection(node: &KdlNode) -> Result<(CollectionConfig, Option<usize>),
         atom,
     };
     Ok((collection, feed_offset))
+}
+
+fn parse_taxonomy(node: &KdlNode) -> Result<TaxonomyConfig, SourceError> {
+    let name = match node.entries() {
+        [entry] if entry.name().is_none() => entry.value().as_string(),
+        _ => None,
+    }
+    .filter(|name| is_public(Path::new(name)) && !name.contains(['/', '\\']))
+    .ok_or_else(|| {
+        node_error(
+            node,
+            "needs exactly one name that is a valid directory name, as in `taxonomy \"tags\"`",
+        )
+    })?;
+
+    // Taxonomies become frontmatter fields and page summary keys, so built-in names are taken.
+    const BUILT_IN_FIELDS: &[&str] = &[
+        "title",
+        "description",
+        "date",
+        "updated",
+        "layout",
+        "slug",
+        "weight",
+        "draft",
+        "aliases",
+        "extra",
+        "url",
+        "source",
+    ];
+    if BUILT_IN_FIELDS.contains(&name) {
+        let message = format!("cannot be named `{name}`, which is a built-in page field");
+        return Err(node_error(node, &message));
+    }
+
+    let mut path = None;
+    for field in section_fields(node)? {
+        match field.name().value() {
+            "path" => path = Some(relative_path(field, false)?),
+            _ => return Err(node_error(field, "is not a known taxonomy field")),
+        }
+    }
+    Ok(TaxonomyConfig {
+        name: name.to_owned(),
+        path: path.unwrap_or_else(|| name.to_owned()),
+    })
 }
 
 /// The child nodes of a section, each allowed once.
@@ -351,6 +417,50 @@ collection "notes" {
         assert_eq!(
             config.base_url.as_deref(),
             Some("https://example.com/sub/dir")
+        );
+    }
+
+    #[test]
+    fn parses_taxonomies() {
+        let config = parse_config(
+            "site { title \"a\"; }\ntaxonomy \"tags\"\ntaxonomy \"topics\" { path \"subjects/all\"; }",
+        )
+        .unwrap();
+        assert_eq!(
+            config.taxonomies,
+            [
+                TaxonomyConfig {
+                    name: "tags".to_owned(),
+                    path: "tags".to_owned()
+                },
+                TaxonomyConfig {
+                    name: "topics".to_owned(),
+                    path: "subjects/all".to_owned()
+                },
+            ]
+        );
+
+        let site = "site { title \"a\"; }\n";
+        let message = |taxonomy: &str| {
+            parse_config(&format!("{site}{taxonomy}"))
+                .unwrap_err()
+                .message
+        };
+        assert!(message("taxonomy").contains("exactly one name"));
+        assert!(message("taxonomy \"a/b\"").contains("valid directory name"));
+        assert!(message("taxonomy \"_tags\"").contains("valid directory name"));
+        assert!(
+            message("taxonomy \"tags\"\ntaxonomy \"tags\"")
+                .contains("`tags` is defined more than once")
+        );
+        assert!(message("taxonomy \"tags\" { colour 1; }").contains("not a known taxonomy field"));
+        assert!(
+            message("taxonomy \"title\"")
+                .contains("cannot be named `title`, which is a built-in page field")
+        );
+        assert!(message("taxonomy \"url\"").contains("built-in page field"));
+        assert!(
+            message("taxonomy \"tags\" { path \"../x\"; }").contains("relative directory path")
         );
     }
 

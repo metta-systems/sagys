@@ -31,6 +31,8 @@ pub struct Metadata {
     pub aliases: Vec<String>,
     /// Arbitrary author data, available to templates as is.
     pub extra: BTreeMap<String, Value>,
+    /// Terms of declared taxonomies other than `tags`, by taxonomy name.
+    pub terms: BTreeMap<String, Vec<String>>,
 }
 
 /// Source text divided into frontmatter and Markdown body.
@@ -41,10 +43,14 @@ struct SplitSource<'source> {
     body: &'source str,
 }
 
-/// Parse a whole Markdown file into its metadata and body.
-pub fn parse_source(source: &str) -> Result<(Metadata, &str), SourceError> {
+/// Parse a whole Markdown file into its metadata and body. `taxonomies` are the taxonomy names
+/// declared in `site.kdl`, each accepted as a frontmatter field listing terms.
+pub fn parse_source<'source>(
+    source: &'source str,
+    taxonomies: &[String],
+) -> Result<(Metadata, &'source str), SourceError> {
     let split = split_source(source)?;
-    let metadata = parse_metadata(split.frontmatter).map_err(|error| SourceError {
+    let metadata = parse_metadata(split.frontmatter, taxonomies).map_err(|error| SourceError {
         offset: error.offset + split.frontmatter_offset,
         ..error
     })?;
@@ -82,7 +88,7 @@ fn split_source(source: &str) -> Result<SplitSource<'_>, SourceError> {
     ))
 }
 
-fn parse_metadata(frontmatter: &str) -> Result<Metadata, SourceError> {
+fn parse_metadata(frontmatter: &str, taxonomies: &[String]) -> Result<Metadata, SourceError> {
     let document: KdlDocument = frontmatter.parse().map_err(syntax_error)?;
 
     let mut metadata = Metadata::default();
@@ -104,10 +110,14 @@ fn parse_metadata(frontmatter: &str) -> Result<Metadata, SourceError> {
             "draft" => metadata.draft = boolean(node)?,
             "aliases" => metadata.aliases = aliases(node)?,
             "extra" => metadata.extra = value_map(node)?,
+            declared if taxonomies.iter().any(|taxonomy| taxonomy == declared) => {
+                metadata.terms.insert(declared.to_owned(), strings(node)?);
+            }
             _ => {
                 return Err(node_error(
                     node,
-                    "is not a known field; put custom data under `extra`",
+                    "is not a known field; declare it as a taxonomy in site.kdl or put custom \
+                     data under `extra`",
                 ));
             }
         }
@@ -171,7 +181,7 @@ mod tests {
     use {super::*, minijinja::Environment};
 
     fn parse(frontmatter: &str) -> Result<Metadata, SourceError> {
-        parse_metadata(frontmatter)
+        parse_metadata(frontmatter, &[])
     }
 
     fn message(frontmatter: &str) -> String {
@@ -278,6 +288,25 @@ extra logo="logo.svg" {
     }
 
     #[test]
+    fn declared_taxonomies_are_fields() {
+        let taxonomies = ["category".to_owned()];
+        let metadata =
+            parse_metadata("title \"a\"\ncategory \"quote\" \"link\"", &taxonomies).unwrap();
+        assert_eq!(metadata.terms["category"], ["quote", "link"]);
+
+        let error = parse_metadata("title \"a\"\ncategory \"quote\"", &[]).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("declare it as a taxonomy in site.kdl"),
+            "{}",
+            error.message
+        );
+        let error = parse_metadata("title \"a\"\ncategory 5", &taxonomies).unwrap_err();
+        assert_eq!(error.message, "`category` must contain only strings");
+    }
+
+    #[test]
     fn rejects_malformed_dates() {
         for date in [
             "yesterday",
@@ -295,7 +324,7 @@ extra logo="logo.svg" {
     #[test]
     fn splits_frontmatter_from_body() {
         let (metadata, body) =
-            parse_source("+++\ntitle \"a\"\n+++\n\n# Body\n+++\nkept\n").unwrap();
+            parse_source("+++\ntitle \"a\"\n+++\n\n# Body\n+++\nkept\n", &[]).unwrap();
         assert_eq!(metadata.title, "a");
         assert_eq!(body, "\n# Body\n+++\nkept\n");
     }
@@ -307,19 +336,19 @@ extra logo="logo.svg" {
             "+++\r\ntitle \"a\"\r\n+++\r\nbody",
             "+++  \ntitle \"a\"\n+++ \nbody",
         ] {
-            let (metadata, body) = parse_source(source).unwrap();
+            let (metadata, body) = parse_source(source, &[]).unwrap();
             assert_eq!((metadata.title.as_str(), body), ("a", "body"), "{source:?}");
         }
-        assert_eq!(parse_source("+++\ntitle \"a\"\n+++").unwrap().1, "");
+        assert_eq!(parse_source("+++\ntitle \"a\"\n+++", &[]).unwrap().1, "");
     }
 
     #[test]
     fn rejects_missing_or_unclosed_frontmatter() {
         for source in ["", "# Body\n", "\n+++\ntitle \"a\"\n+++\n"] {
-            let error = parse_source(source).unwrap_err();
+            let error = parse_source(source, &[]).unwrap_err();
             assert!(error.message.contains("missing frontmatter"), "{source:?}");
         }
-        let error = parse_source("+++\ntitle \"a\"\n").unwrap_err();
+        let error = parse_source("+++\ntitle \"a\"\n", &[]).unwrap_err();
         assert!(error.message.contains("unclosed frontmatter"));
     }
 
@@ -330,7 +359,7 @@ extra logo="logo.svg" {
             ("\u{feff}+++\r\ntitle \"a\"\r\nbogus 1\r\n+++\r\n", "bogus"),
             ("+++\ntitle \"a\nweight 1\n+++\n", "\"a"),
         ] {
-            let error = parse_source(source).unwrap_err();
+            let error = parse_source(source, &[]).unwrap_err();
             assert_eq!(
                 Some(error.offset),
                 source.find(culprit),

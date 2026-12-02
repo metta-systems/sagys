@@ -12,6 +12,7 @@ pub mod publish;
 pub mod rendering;
 pub mod routing;
 pub mod sitemap;
+pub mod taxonomies;
 pub mod validation;
 
 use {

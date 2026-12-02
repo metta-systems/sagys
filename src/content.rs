@@ -86,8 +86,12 @@ impl fmt::Display for ContentErrors {
     }
 }
 
-/// Load all public pages below `content_root`, in a deterministic order.
-pub fn load_content(content_root: &Path) -> Result<Vec<ContentPage>, ContentErrors> {
+/// Load all public pages below `content_root`, in a deterministic order. `taxonomies` are the
+/// taxonomy names declared in `site.kdl`, accepted as frontmatter fields.
+pub fn load_content(
+    content_root: &Path,
+    taxonomies: &[String],
+) -> Result<Vec<ContentPage>, ContentErrors> {
     let mut pages = Vec::new();
     let mut errors = Vec::new();
 
@@ -102,7 +106,7 @@ pub fn load_content(content_root: &Path) -> Result<Vec<ContentPage>, ContentErro
         if !entry.file_type().is_file() {
             continue;
         }
-        match load_page(content_root, entry.path()) {
+        match load_page(content_root, entry.path(), taxonomies) {
             Ok(page) => pages.extend(page),
             Err(error) => errors.push(error),
         }
@@ -116,7 +120,11 @@ pub fn load_content(content_root: &Path) -> Result<Vec<ContentPage>, ContentErro
 }
 
 /// Returns `None` for files that are not public pages.
-fn load_page(content_root: &Path, path: &Path) -> Result<Option<ContentPage>, ContentError> {
+fn load_page(
+    content_root: &Path,
+    path: &Path,
+    taxonomies: &[String],
+) -> Result<Option<ContentPage>, ContentError> {
     let source = path
         .strip_prefix(content_root)
         .expect("walked files are below the content root");
@@ -131,7 +139,7 @@ fn load_page(content_root: &Path, path: &Path) -> Result<Option<ContentPage>, Co
         path: path.to_owned(),
         source: error,
     })?;
-    let (mut metadata, markdown) = parse_source(&text).map_err(|error| {
+    let (mut metadata, markdown) = parse_source(&text, taxonomies).map_err(|error| {
         let (line, column) = line_and_column(&text, error.offset);
         ContentError::Source {
             path: path.to_owned(),
@@ -218,7 +226,7 @@ mod tests {
             ("_drafts/broken.md", "not a page"),
             (".git/broken.md", "not a page"),
         ]);
-        let pages = load_content(root.path()).unwrap();
+        let pages = load_content(root.path(), &[]).unwrap();
 
         let loaded: Vec<_> = pages
             .iter()
@@ -242,7 +250,7 @@ mod tests {
             ("good.md", "+++\ntitle \"Good\"\n+++\n"),
             ("nested/typo.md", "+++\ntitle \"Typo\"\n  wieght 1\n+++\n"),
         ]);
-        let report = load_content(root.path()).unwrap_err().to_string();
+        let report = load_content(root.path(), &[]).unwrap_err().to_string();
 
         let lines: Vec<_> = report.lines().collect();
         assert_eq!(lines.len(), 2, "{report}");
@@ -266,7 +274,7 @@ mod tests {
             ),
             ("journal/undated.md", "+++\ntitle \"Undated\"\n+++\n"),
         ]);
-        let pages = load_content(root.path()).unwrap();
+        let pages = load_content(root.path(), &[]).unwrap();
         let date = |source: &str| {
             let page = pages
                 .iter()
@@ -304,7 +312,7 @@ mod tests {
             ),
             ("journal/2024-02-30-typo.md", "+++\ntitle \"Typo\"\n+++\n"),
         ]);
-        let report = load_content(root.path()).unwrap_err().to_string();
+        let report = load_content(root.path(), &[]).unwrap_err().to_string();
 
         assert!(
             report.contains("2024-11-08-mismatch.md: the file name date 2024-11-08 does not match `date` 2024-11-09"),
@@ -319,7 +327,7 @@ mod tests {
     #[test]
     fn index_pages_ignore_dated_directory_names() {
         let root = content(&[("2024-11-08-trip/index.md", "+++\ntitle \"Trip\"\n+++\n")]);
-        let pages = load_content(root.path()).unwrap();
+        let pages = load_content(root.path(), &[]).unwrap();
         assert_eq!(pages[0].metadata.date, None);
         assert_eq!(pages[0].route_path.as_deref(), Some("2024-11-08-trip"));
     }
@@ -327,7 +335,7 @@ mod tests {
     #[test]
     fn missing_content_root_is_an_error() {
         let root = TempDir::new().unwrap();
-        assert!(load_content(&root.path().join("absent")).is_err());
+        assert!(load_content(&root.path().join("absent"), &[]).is_err());
     }
 
     #[test]

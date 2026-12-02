@@ -12,6 +12,7 @@ use {
         links::{LinkTargets, markdown_options, normalize},
         routing::{ContentRoute, route_output, route_url},
         sitemap::{SitemapEntry, sitemap},
+        taxonomies::{Taxonomy, build_taxonomies},
     },
     maudit::{content::render_markdown, route::PageContext},
     minijinja::{
@@ -37,6 +38,10 @@ enum RenderTarget {
     Page(PageId),
     /// Page `number` (two or more) of a paginated section page.
     LaterPage { pagination: usize, number: usize },
+    /// The page listing every term of a taxonomy.
+    TaxonomyList { taxonomy: usize },
+    /// The page listing the pages of one term.
+    TaxonomyTerm { taxonomy: usize, term: usize },
 }
 
 /// Loaded pages with their resolved layouts, ready to render.
@@ -47,6 +52,13 @@ pub struct Site {
     /// Every output page, in route order: all content pages, then later pages of collections.
     targets: Vec<RenderTarget>,
     paginations: Vec<Pagination>,
+    taxonomies: Vec<Taxonomy>,
+    /// Declared taxonomy names, each a field of page summaries.
+    taxonomy_names: Vec<String>,
+    /// Each taxonomy as a template value, by taxonomy index.
+    taxonomy_values: Vec<Value>,
+    /// Each term as a template value, by taxonomy and term index.
+    term_values: Vec<Vec<Value>>,
     /// Template name of each page's layout, by page id.
     layouts: Vec<String>,
     /// Each page's metadata as a template value, by page id.
@@ -86,10 +98,16 @@ impl Site {
             };
             ContentErrors(errors.into_iter().map(in_content_root).collect())
         };
-        let index = SiteIndex::build(load_content(content_root)?, include_drafts)
+        let taxonomy_names: Vec<_> = config
+            .taxonomies
+            .iter()
+            .map(|taxonomy| taxonomy.name.clone())
+            .collect();
+        let index = SiteIndex::build(load_content(content_root, &taxonomy_names)?, include_drafts)
             .map_err(in_content_root)?;
         let collections = collection_members(&index, &config).map_err(in_content_root)?;
         let paginations = paginations(&index, &config, &collections);
+        let taxonomies = build_taxonomies(&config, &index).map_err(in_content_root)?;
         let pages = index.pages();
         let mut targets: Vec<_> = (0..pages.len()).map(RenderTarget::Page).collect();
         for (pagination_index, pagination) in paginations.iter().enumerate() {
@@ -99,9 +117,55 @@ impl Site {
             });
             targets.extend(later_pages);
         }
+        for (taxonomy_index, taxonomy) in taxonomies.iter().enumerate() {
+            targets.push(RenderTarget::TaxonomyList {
+                taxonomy: taxonomy_index,
+            });
+            let terms = (0..taxonomy.terms.len()).map(|term| RenderTarget::TaxonomyTerm {
+                taxonomy: taxonomy_index,
+                term,
+            });
+            targets.extend(terms);
+        }
+        let plan = TargetPlan {
+            index: &index,
+            paginations: &paginations,
+            taxonomies: &taxonomies,
+        };
         let summaries: Vec<_> = pages
             .iter()
-            .map(|page| page_value(page, &page_url(page)))
+            .map(|page| page_value(page, &page_url(page), &taxonomy_names))
+            .collect();
+        let site_url = |route_path: Option<&str>| format!("{base_path}{}", route_url(route_path));
+        let term_values: Vec<Vec<Value>> = taxonomies
+            .iter()
+            .map(|taxonomy| {
+                let terms = taxonomy.terms.iter().map(|term| {
+                    let pages: Vec<_> = term
+                        .pages
+                        .iter()
+                        .map(|&page_id| summaries[page_id].clone())
+                        .collect();
+                    context! {
+                        name => term.name.clone(),
+                        url => site_url(Some(&taxonomy.term_route_path(term))),
+                        count => term.pages.len(),
+                        pages,
+                    }
+                });
+                terms.collect()
+            })
+            .collect();
+        let taxonomy_values: Vec<Value> = taxonomies
+            .iter()
+            .zip(&term_values)
+            .map(|(taxonomy, terms)| {
+                context! {
+                    name => taxonomy.name.clone(),
+                    url => site_url(Some(&taxonomy.path)),
+                    terms => terms.clone(),
+                }
+            })
             .collect();
         let content_assets = discover_assets(content_root, true);
         let static_assets = discover_assets(static_dir, false);
@@ -119,11 +183,10 @@ impl Site {
         let page_outputs: Vec<_> = targets
             .iter()
             .map(|&target| {
-                let page = &pages[target_page(&paginations, target)];
-                let route_path = target_route_path(&index, &paginations, target);
+                let route_path = plan.route_path(target);
                 (
                     route_output(route_path.as_deref()),
-                    content_root.join(&page.source),
+                    plan.source(content_root, target),
                 )
             })
             .collect();
@@ -132,15 +195,14 @@ impl Site {
             let entries: Vec<_> = targets
                 .iter()
                 .map(|&target| {
-                    let route_path = target_route_path(&index, &paginations, target);
-                    let url = format!("{base_path}{}", route_url(route_path.as_deref()));
+                    let url = site_url(plan.route_path(target).as_deref());
                     // Frontmatter dates only, for the same reason as in feeds.
                     let last_modified = match target {
                         RenderTarget::Page(page_id) => {
                             let metadata = &pages[page_id].metadata;
                             metadata.updated.or(metadata.date)
                         }
-                        RenderTarget::LaterPage { .. } => None,
+                        _ => None,
                     };
                     SitemapEntry {
                         location: absolute_url(base_url, &url),
@@ -212,6 +274,20 @@ impl Site {
                     (name.clone(), Value::from(members.collect::<Vec<_>>()))
                 })
                 .collect(),
+            taxonomies: taxonomies
+                .iter()
+                .zip(&taxonomy_values)
+                .map(|(taxonomy, value)| (taxonomy.name.clone(), value.clone()))
+                .collect(),
+            term_urls: taxonomies
+                .iter()
+                .flat_map(|taxonomy| {
+                    taxonomy.terms.iter().map(|term| {
+                        let url = site_url(Some(&taxonomy.term_route_path(term)));
+                        ((taxonomy.name.clone(), term.name.clone()), url)
+                    })
+                })
+                .collect(),
         };
         let templates = template_environment(content_root, Arc::new(lookups));
 
@@ -235,6 +311,25 @@ impl Site {
             }
         }
 
+        for taxonomy in &taxonomies {
+            let (list_layout, term_layout) = taxonomy.layouts();
+            for layout in [list_layout, term_layout] {
+                if !content_root.join(&layout).is_file() {
+                    errors.push(ContentError::Page {
+                        path: content_root.join(&layout),
+                        message: format!(
+                            "is needed to render taxonomy `{}` but does not exist",
+                            taxonomy.name
+                        ),
+                    });
+                } else if checked_layouts.insert(layout.clone())
+                    && let Err(error) = templates.get_template(&layout)
+                {
+                    errors.push(template_error(&error));
+                }
+            }
+        }
+
         if !errors.is_empty() {
             return Err(ContentErrors(errors));
         }
@@ -244,6 +339,10 @@ impl Site {
             index,
             targets,
             paginations,
+            taxonomies,
+            taxonomy_names,
+            taxonomy_values,
+            term_values,
             layouts,
             summaries,
             site: site_value(&config),
@@ -270,12 +369,12 @@ impl Site {
 
     /// The source file of every page, redirect and HTML asset, by output path.
     pub fn output_sources(&self) -> HashMap<String, PathBuf> {
+        let plan = self.plan();
         let pages = self.targets.iter().map(|&target| {
-            let route_path = target_route_path(&self.index, &self.paginations, target);
-            let page = self.index.page(target_page(&self.paginations, target));
+            let route_path = plan.route_path(target);
             (
                 route_output(route_path.as_deref()),
-                self.content_root.join(&page.source),
+                plan.source(&self.content_root, target),
             )
         });
         let html_assets = self
@@ -290,11 +389,20 @@ impl Site {
         pages.chain(redirects).chain(html_assets).collect()
     }
 
+    fn plan(&self) -> TargetPlan<'_> {
+        TargetPlan {
+            index: &self.index,
+            paginations: &self.paginations,
+            taxonomies: &self.taxonomies,
+        }
+    }
+
     pub fn into_route(self) -> ContentRoute {
+        let plan = self.plan();
         let route_paths = self
             .targets
             .iter()
-            .map(|&target| target_route_path(&self.index, &self.paginations, target))
+            .map(|&target| plan.route_path(target))
             .collect();
         ContentRoute::new(
             route_paths,
@@ -303,8 +411,56 @@ impl Site {
                 RenderTarget::LaterPage { pagination, number } => {
                     self.render_page(self.paginations[pagination].hub, number)
                 }
+                RenderTarget::TaxonomyList { taxonomy } => self.render_taxonomy(taxonomy, None),
+                RenderTarget::TaxonomyTerm { taxonomy, term } => {
+                    self.render_taxonomy(taxonomy, Some(term))
+                }
             },
         )
+    }
+
+    /// A taxonomy's list page (`term` is `None`) or one term's page.
+    fn render_taxonomy(
+        &self,
+        taxonomy_index: usize,
+        term: Option<usize>,
+    ) -> Result<String, Box<dyn Error>> {
+        let taxonomy = &self.taxonomies[taxonomy_index];
+        let (list_layout, term_layout) = taxonomy.layouts();
+        let layout = if term.is_some() {
+            term_layout
+        } else {
+            list_layout
+        };
+        let term_value = term.map(|term| self.term_values[taxonomy_index][term].clone());
+        let (title, url) = match &term_value {
+            Some(term) => (term.get_attr("name")?, term.get_attr("url")?),
+            None => (
+                Value::from(taxonomy.name.clone()),
+                self.taxonomy_values[taxonomy_index].get_attr("url")?,
+            ),
+        };
+        let page_context = context! {
+            site => self.site.clone(),
+            page => generated_page_value(title, url, &self.taxonomy_names),
+            paginator => Value::from(()),
+            content => Value::from_safe_string(String::new()),
+            parent => Value::from(()),
+            children => Vec::<Value>::new(),
+            ancestors => Vec::<Value>::new(),
+            siblings => Vec::<Value>::new(),
+            taxonomy => self.taxonomy_values[taxonomy_index].clone(),
+            term => term_value,
+        };
+        let template = self.templates.get_template(&layout)?;
+        template.render(page_context).map_err(|error| {
+            let message = format!(
+                "{}: {}",
+                self.content_root.join(&layout).display(),
+                template_error(&error)
+            );
+            message.into()
+        })
     }
 
     /// The URL of page `number` of a page: its own URL for the first page.
@@ -376,7 +532,11 @@ impl Site {
         let page_summary = if number == 1 {
             self.summaries[page_id].clone()
         } else {
-            page_value(page, &self.numbered_url(page_id, number))
+            page_value(
+                page,
+                &self.numbered_url(page_id, number),
+                &self.taxonomy_names,
+            )
         };
         let page_context = context! {
             site => self.site.clone(),
@@ -387,6 +547,9 @@ impl Site {
             children => summaries(self.index.children(page_id)),
             ancestors => summaries(&self.index.ancestors(page_id)),
             siblings => summaries(&self.index.siblings(page_id)),
+            // Every page sees the same variables, so shared layouts can test them.
+            taxonomy => Value::from(()),
+            term => Value::from(()),
         };
         template.render(page_context).map_err(|error| {
             let message = format!("{}: {}", source_path.display(), template_error(&error));
@@ -403,6 +566,10 @@ struct TemplateLookups {
     summaries_by_source: HashMap<String, Value>,
     /// Member summaries of each collection, in collection order.
     collections: HashMap<String, Value>,
+    /// Each taxonomy as a template value, by name.
+    taxonomies: HashMap<String, Value>,
+    /// URL of each term page, by taxonomy and term name.
+    term_urls: HashMap<(String, String), String>,
 }
 
 /// The RSS and Atom files of every collection that asks for them.
@@ -479,25 +646,43 @@ fn collection_feeds(
     feeds
 }
 
-/// The content page a render target shows.
-fn target_page(paginations: &[Pagination], target: RenderTarget) -> PageId {
-    match target {
-        RenderTarget::Page(page_id) => page_id,
-        RenderTarget::LaterPage { pagination, .. } => paginations[pagination].hub,
-    }
+/// What render targets refer to.
+struct TargetPlan<'site> {
+    index: &'site SiteIndex,
+    paginations: &'site [Pagination],
+    taxonomies: &'site [Taxonomy],
 }
 
-/// The route path of a render target; `None` for the site root.
-fn target_route_path(
-    index: &SiteIndex,
-    paginations: &[Pagination],
-    target: RenderTarget,
-) -> Option<String> {
-    let page = index.page(target_page(paginations, target));
-    match target {
-        RenderTarget::Page(_) => page.route_path.clone(),
-        RenderTarget::LaterPage { number, .. } => {
-            Some(paginated_route_path(page.route_path.as_deref(), number))
+impl TargetPlan<'_> {
+    /// The route path of a render target; `None` for the site root.
+    fn route_path(&self, target: RenderTarget) -> Option<String> {
+        match target {
+            RenderTarget::Page(page_id) => self.index.page(page_id).route_path.clone(),
+            RenderTarget::LaterPage { pagination, number } => {
+                let hub = self.index.page(self.paginations[pagination].hub);
+                Some(paginated_route_path(hub.route_path.as_deref(), number))
+            }
+            RenderTarget::TaxonomyList { taxonomy } => Some(self.taxonomies[taxonomy].path.clone()),
+            RenderTarget::TaxonomyTerm { taxonomy, term } => {
+                let taxonomy = &self.taxonomies[taxonomy];
+                Some(taxonomy.term_route_path(&taxonomy.terms[term]))
+            }
+        }
+    }
+
+    /// The file to blame for a render target: its content page, or a taxonomy's template.
+    fn source(&self, content_root: &Path, target: RenderTarget) -> PathBuf {
+        match target {
+            RenderTarget::Page(page_id) => content_root.join(&self.index.page(page_id).source),
+            RenderTarget::LaterPage { pagination, .. } => {
+                content_root.join(&self.index.page(self.paginations[pagination].hub).source)
+            }
+            RenderTarget::TaxonomyList { taxonomy } => {
+                content_root.join(self.taxonomies[taxonomy].layouts().0)
+            }
+            RenderTarget::TaxonomyTerm { taxonomy, .. } => {
+                content_root.join(self.taxonomies[taxonomy].layouts().1)
+            }
         }
     }
 }
@@ -533,6 +718,27 @@ fn template_environment(
     templates.add_function("page_by_path", move |state: &State, path: &str| {
         let source = find_page(&page_lookups, state.name(), path)?;
         Ok::<_, minijinja::Error>(page_lookups.summaries_by_source[&source].clone())
+    });
+
+    let taxonomy_lookups = Arc::clone(&lookups);
+    templates.add_function("taxonomy_by_name", move |name: &str| {
+        taxonomy_lookups
+            .taxonomies
+            .get(name)
+            .cloned()
+            .ok_or_else(|| {
+                let message = format!("taxonomy `{name}` is not defined in site.kdl");
+                minijinja::Error::new(ErrorKind::InvalidOperation, message)
+            })
+    });
+
+    let term_lookups = Arc::clone(&lookups);
+    templates.add_function("term_url", move |taxonomy: &str, term: &str| {
+        let key = (taxonomy.to_owned(), term.to_owned());
+        term_lookups.term_urls.get(&key).cloned().ok_or_else(|| {
+            let message = format!("`{taxonomy}` has no published page for term `{term}`");
+            minijinja::Error::new(ErrorKind::InvalidOperation, message)
+        })
     });
 
     templates.add_function("collection", move |name: &str| {
@@ -649,24 +855,64 @@ fn site_value(config: &SiteConfig) -> Value {
     }
 }
 
-/// A page's metadata as exposed to templates, as `page` and in page lists.
-fn page_value(page: &ContentPage, url: &str) -> Value {
+/// The `page` value of a generated page such as a taxonomy page: the same fields as a content
+/// page's summary, so shared layouts work unchanged.
+fn generated_page_value(title: Value, url: Value, taxonomy_names: &[String]) -> Value {
+    let fields = vec![
+        ("title", title),
+        ("description", Value::from(())),
+        ("date", Value::from(())),
+        ("updated", Value::from(())),
+        ("weight", Value::from(())),
+        ("tags", Value::from(Vec::<Value>::new())),
+        ("draft", Value::from(false)),
+        ("extra", Value::from_pairs(Vec::<(String, Value)>::new())),
+        ("url", url),
+        ("source", Value::from(())),
+    ];
+    with_taxonomy_fields(fields, taxonomy_names, |_| Vec::new())
+}
+
+/// A page's metadata as exposed to templates, as `page` and in page lists. Every declared taxonomy
+/// other than `tags` adds a field listing the page's terms, empty when it lists none.
+fn page_value(page: &ContentPage, url: &str, taxonomy_names: &[String]) -> Value {
     let metadata = &page.metadata;
     let timestamp = |timestamp: Option<time::OffsetDateTime>| {
         timestamp.map(|timestamp| timestamp.format(&Rfc3339).expect("valid timestamps format"))
     };
-    context! {
-        title => metadata.title.clone(),
-        description => metadata.description.clone(),
-        date => timestamp(metadata.date),
-        updated => timestamp(page.updated()),
-        weight => metadata.weight,
-        tags => metadata.tags.clone(),
-        draft => metadata.draft,
-        extra => Value::from_pairs(metadata.extra.clone()),
-        url => url,
-        source => page.source.to_string_lossy(),
-    }
+    let fields = vec![
+        ("title", Value::from(metadata.title.clone())),
+        ("description", Value::from(metadata.description.clone())),
+        ("date", Value::from(timestamp(metadata.date))),
+        ("updated", Value::from(timestamp(page.updated()))),
+        ("weight", Value::from(metadata.weight)),
+        ("tags", Value::from(metadata.tags.clone())),
+        ("draft", Value::from(metadata.draft)),
+        ("extra", Value::from_pairs(metadata.extra.clone())),
+        ("url", Value::from(url)),
+        (
+            "source",
+            Value::from(page.source.to_string_lossy().into_owned()),
+        ),
+    ];
+    with_taxonomy_fields(fields, taxonomy_names, |name| {
+        metadata.terms.get(name).cloned().unwrap_or_default()
+    })
+}
+
+fn with_taxonomy_fields(
+    fields: Vec<(&str, Value)>,
+    taxonomy_names: &[String],
+    terms: impl Fn(&str) -> Vec<String>,
+) -> Value {
+    let taxonomy_fields = taxonomy_names
+        .iter()
+        .filter(|name| *name != "tags")
+        .map(|name| (name.clone(), Value::from(terms(name))));
+    let fields = fields
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value));
+    Value::from_pairs(fields.chain(taxonomy_fields).collect::<Vec<_>>())
 }
 
 /// The content-root-relative template name of a page's layout.

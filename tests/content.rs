@@ -13,7 +13,7 @@ const SOURCE: &str = "+++\ntitle \"Metta\"\n+++\n\n# Heading\n";
 fn loaded_markdown_renders_without_frontmatter() {
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("index.md"), SOURCE).unwrap();
-    let pages = load_content(root.path()).unwrap();
+    let pages = load_content(root.path(), &[]).unwrap();
 
     let html = render_markdown(&pages[0].markdown, None, None, None);
     assert!(html.contains("Heading</h1>"), "{html}");
@@ -23,7 +23,7 @@ fn loaded_markdown_renders_without_frontmatter() {
 /// Why we split frontmatter ourselves: Maudit treats a `+++` block as text.
 #[test]
 fn maudit_leaks_unsplit_frontmatter() {
-    assert!(parse_source(SOURCE).is_ok());
+    assert!(parse_source(SOURCE, &[]).is_ok());
     let html = render_markdown(SOURCE, None, None, None);
     assert!(html.contains("+++"), "{html}");
 }
