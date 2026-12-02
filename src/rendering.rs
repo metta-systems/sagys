@@ -4,7 +4,7 @@ use {
     crate::{
         aliases::{Redirect, alias_output},
         assets::{AssetFile, discover_assets, find_collisions},
-        collections::collection_members,
+        collections::{Pagination, collection_members, paginated_route_path, paginations},
         config::SiteConfig,
         content::{ContentError, ContentErrors, ContentPage, load_content},
         index::{PageId, SiteIndex},
@@ -28,10 +28,23 @@ use {
 
 const DEFAULT_LAYOUT: &str = "_layout.html";
 
+/// One output page of the generic route.
+#[derive(Debug, Clone, Copy)]
+enum RenderTarget {
+    /// A content page; for a paginated section page, its first page.
+    Page(PageId),
+    /// Page `number` (two or more) of a paginated section page.
+    LaterPage { pagination: usize, number: usize },
+}
+
 /// Loaded pages with their resolved layouts, ready to render.
 pub struct Site {
     content_root: PathBuf,
+    base_path: String,
     index: SiteIndex,
+    /// Every output page, in route order: all content pages, then later pages of collections.
+    targets: Vec<RenderTarget>,
+    paginations: Vec<Pagination>,
     /// Template name of each page's layout, by page id.
     layouts: Vec<String>,
     /// Each page's metadata as a template value, by page id.
@@ -72,7 +85,16 @@ impl Site {
         let index = SiteIndex::build(load_content(content_root)?, include_drafts)
             .map_err(in_content_root)?;
         let collections = collection_members(&index, &config).map_err(in_content_root)?;
+        let paginations = paginations(&index, &config, &collections);
         let pages = index.pages();
+        let mut targets: Vec<_> = (0..pages.len()).map(RenderTarget::Page).collect();
+        for (pagination_index, pagination) in paginations.iter().enumerate() {
+            let later_pages = (2..=pagination.page_count()).map(|number| RenderTarget::LaterPage {
+                pagination: pagination_index,
+                number,
+            });
+            targets.extend(later_pages);
+        }
         let summaries: Vec<_> = pages
             .iter()
             .map(|page| page_value(page, &page_url(page)))
@@ -90,11 +112,13 @@ impl Site {
             }
         };
 
-        let page_outputs: Vec<_> = pages
+        let page_outputs: Vec<_> = targets
             .iter()
-            .map(|page| {
+            .map(|&target| {
+                let page = &pages[target_page(&paginations, target)];
+                let route_path = target_route_path(&index, &paginations, target);
                 (
-                    route_output(page.route_path.as_deref()),
+                    route_output(route_path.as_deref()),
                     content_root.join(&page.source),
                 )
             })
@@ -177,7 +201,10 @@ impl Site {
         }
         Ok(Self {
             content_root: content_root.to_owned(),
+            base_path,
             index,
+            targets,
+            paginations,
             layouts,
             summaries,
             site: site_value(&config),
@@ -198,9 +225,13 @@ impl Site {
 
     /// The source file of every page, redirect and HTML asset, by output path.
     pub fn output_sources(&self) -> HashMap<String, PathBuf> {
-        let pages = self.index.pages().iter().map(|page| {
-            let output = route_output(page.route_path.as_deref());
-            (output, self.content_root.join(&page.source))
+        let pages = self.targets.iter().map(|&target| {
+            let route_path = target_route_path(&self.index, &self.paginations, target);
+            let page = self.index.page(target_page(&self.paginations, target));
+            (
+                route_output(route_path.as_deref()),
+                self.content_root.join(&page.source),
+            )
         });
         let html_assets = self
             .assets
@@ -216,21 +247,59 @@ impl Site {
 
     pub fn into_route(self) -> ContentRoute {
         let route_paths = self
-            .index
-            .pages()
+            .targets
             .iter()
-            .map(|page| page.route_path.clone())
+            .map(|&target| target_route_path(&self.index, &self.paginations, target))
             .collect();
-        ContentRoute::new(route_paths, move |page_index, ctx| {
-            self.render_page(page_index, ctx)
-        })
+        ContentRoute::new(
+            route_paths,
+            move |target_index, _ctx: &mut PageContext| match self.targets[target_index] {
+                RenderTarget::Page(page_id) => self.render_page(page_id, 1),
+                RenderTarget::LaterPage { pagination, number } => {
+                    self.render_page(self.paginations[pagination].hub, number)
+                }
+            },
+        )
     }
 
-    fn render_page(
-        &self,
-        page_id: PageId,
-        _ctx: &mut PageContext,
-    ) -> Result<String, Box<dyn Error>> {
+    /// The URL of page `number` of a page: its own URL for the first page.
+    fn numbered_url(&self, page_id: PageId, number: usize) -> String {
+        let route_path = self.index.page(page_id).route_path.as_deref();
+        let route_path = if number == 1 {
+            route_path.map(str::to_owned)
+        } else {
+            Some(paginated_route_path(route_path, number))
+        };
+        format!("{}{}", self.base_path, route_url(route_path.as_deref()))
+    }
+
+    /// The `paginator` template value for page `number` of a section page.
+    fn paginator(&self, pagination: &Pagination, number: usize) -> Value {
+        let page_count = pagination.page_count();
+        let url = |number| self.numbered_url(pagination.hub, number);
+        let items: Vec<_> = pagination
+            .items(number)
+            .iter()
+            .map(|&page_id| self.summaries[page_id].clone())
+            .collect();
+        let pages: Vec<_> = (1..=page_count)
+            .map(|number| context! { number, url => url(number) })
+            .collect();
+        context! {
+            items,
+            number,
+            total_pages => page_count,
+            total_items => pagination.members.len(),
+            page_size => pagination.page_size,
+            previous_url => (number > 1).then(|| url(number - 1)),
+            next_url => (number < page_count).then(|| url(number + 1)),
+            first_url => url(1),
+            last_url => url(page_count),
+            pages,
+        }
+    }
+
+    fn render_page(&self, page_id: PageId, number: usize) -> Result<String, Box<dyn Error>> {
         let page = self.index.page(page_id);
         let source_path = self.content_root.join(&page.source);
         // Without a page context Maudit leaves `./` images alone, so every relative link and image
@@ -254,9 +323,20 @@ impl Site {
                 .map(|&page_id| self.summaries[page_id].clone());
             summaries.collect::<Vec<_>>()
         };
+        let pagination = self
+            .paginations
+            .iter()
+            .find(|pagination| pagination.hub == page_id);
+        // Later pages of a collection carry their own URL, so canonical links stay right.
+        let page_summary = if number == 1 {
+            self.summaries[page_id].clone()
+        } else {
+            page_value(page, &self.numbered_url(page_id, number))
+        };
         let page_context = context! {
             site => self.site.clone(),
-            page => self.summaries[page_id].clone(),
+            page => page_summary,
+            paginator => pagination.map(|pagination| self.paginator(pagination, number)),
             content => Value::from_safe_string(content),
             parent => self.index.parent(page_id).map(|parent| self.summaries[parent].clone()),
             children => summaries(self.index.children(page_id)),
@@ -278,6 +358,29 @@ struct TemplateLookups {
     summaries_by_source: HashMap<String, Value>,
     /// Member summaries of each collection, in collection order.
     collections: HashMap<String, Value>,
+}
+
+/// The content page a render target shows.
+fn target_page(paginations: &[Pagination], target: RenderTarget) -> PageId {
+    match target {
+        RenderTarget::Page(page_id) => page_id,
+        RenderTarget::LaterPage { pagination, .. } => paginations[pagination].hub,
+    }
+}
+
+/// The route path of a render target; `None` for the site root.
+fn target_route_path(
+    index: &SiteIndex,
+    paginations: &[Pagination],
+    target: RenderTarget,
+) -> Option<String> {
+    let page = index.page(target_page(paginations, target));
+    match target {
+        RenderTarget::Page(_) => page.route_path.clone(),
+        RenderTarget::LaterPage { number, .. } => {
+            Some(paginated_route_path(page.route_path.as_deref(), number))
+        }
+    }
 }
 
 fn template_environment(

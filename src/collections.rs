@@ -63,6 +63,71 @@ fn sort_members(index: &SiteIndex, collection: &CollectionConfig, members: &mut 
     });
 }
 
+/// A collection listed on its section page (`blog/index.md`), split into pages of `page_size`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pagination {
+    /// The section page that lists the collection and becomes page 1.
+    pub hub: PageId,
+    /// Member pages in collection order.
+    pub members: Vec<PageId>,
+    /// `None` puts every member on a single page.
+    pub page_size: Option<usize>,
+}
+
+impl Pagination {
+    /// At least one, so an empty collection still has its first page.
+    pub fn page_count(&self) -> usize {
+        match self.page_size {
+            Some(page_size) => self.members.len().div_ceil(page_size).max(1),
+            None => 1,
+        }
+    }
+
+    /// The members on a one-based page number.
+    pub fn items(&self, number: usize) -> &[PageId] {
+        let Some(page_size) = self.page_size else {
+            return &self.members;
+        };
+        let start = ((number - 1) * page_size).min(self.members.len());
+        let end = (start + page_size).min(self.members.len());
+        &self.members[start..end]
+    }
+}
+
+/// One pagination per collection whose section page (`<path>/index.md`) is published.
+///
+/// When several collections share a directory, the first one defined paginates its section page.
+pub fn paginations(
+    index: &SiteIndex,
+    config: &SiteConfig,
+    members: &BTreeMap<String, Vec<PageId>>,
+) -> Vec<Pagination> {
+    let mut paginations: Vec<Pagination> = Vec::new();
+    for collection in &config.collections {
+        let hub_source = Path::new(&collection.path).join("index.md");
+        let Some(hub) = index.find_by_source(&hub_source) else {
+            continue;
+        };
+        if paginations.iter().any(|pagination| pagination.hub == hub) {
+            continue;
+        }
+        paginations.push(Pagination {
+            hub,
+            members: members[&collection.name].clone(),
+            page_size: collection.page_size,
+        });
+    }
+    paginations
+}
+
+/// The route path of page `number` (two or more) of a section page.
+pub fn paginated_route_path(hub_route_path: Option<&str>, number: usize) -> String {
+    match hub_route_path {
+        Some(hub) => format!("{hub}/page/{number}"),
+        None => format!("page/{number}"),
+    }
+}
+
 /// Whether a content-relative source path lies inside a collection directory.
 pub fn is_below(source: &Path, collection_path: &str) -> bool {
     source.starts_with(collection_path)
@@ -170,6 +235,67 @@ mod tests {
             members(pages, CollectionSort::DateDescending).unwrap_err(),
             ["blog/forgot-the-date.md: is in collection `blog` and needs a `date`"]
         );
+    }
+
+    fn pagination(members: usize, page_size: Option<usize>) -> Pagination {
+        Pagination {
+            hub: 0,
+            members: (1..=members).collect(),
+            page_size,
+        }
+    }
+
+    #[test]
+    fn splits_members_into_pages() {
+        let five_by_two = pagination(5, Some(2));
+        assert_eq!(five_by_two.page_count(), 3);
+        assert_eq!(five_by_two.items(1), [1, 2]);
+        assert_eq!(five_by_two.items(2), [3, 4]);
+        assert_eq!(five_by_two.items(3), [5]);
+
+        assert_eq!(pagination(4, Some(2)).page_count(), 2);
+        assert_eq!(pagination(0, Some(2)).page_count(), 1);
+        assert!(pagination(0, Some(2)).items(1).is_empty());
+
+        let unpaginated = pagination(5, None);
+        assert_eq!(unpaginated.page_count(), 1);
+        assert_eq!(unpaginated.items(1), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn paginates_published_section_pages() {
+        let mut pages = blog();
+        pages.push(page("notes/index.md", None));
+        let index = SiteIndex::build(pages, false).unwrap();
+        let mut config = config(CollectionSort::DateDescending);
+        config.collections[0].page_size = Some(2);
+        config.collections.push(CollectionConfig {
+            name: "blog-oldest".to_owned(),
+            ..config.collections[0].clone()
+        });
+        config.collections.push(CollectionConfig {
+            name: "no-hub".to_owned(),
+            path: "missing".to_owned(),
+            ..config.collections[0].clone()
+        });
+        let members = collection_members(&index, &config).unwrap();
+
+        let paginations = paginations(&index, &config, &members);
+        assert_eq!(paginations.len(), 1, "one per published section page");
+        let blog = &paginations[0];
+        assert_eq!(index.page(blog.hub).source, Path::new("blog/index.md"));
+        assert_eq!(blog.members, members["blog"]);
+        assert_eq!(blog.page_count(), 2);
+    }
+
+    #[test]
+    fn paginated_route_paths() {
+        assert_eq!(paginated_route_path(Some("blog"), 2), "blog/page/2");
+        assert_eq!(
+            paginated_route_path(Some("news/all"), 10),
+            "news/all/page/10"
+        );
+        assert_eq!(paginated_route_path(None, 3), "page/3");
     }
 
     #[test]
