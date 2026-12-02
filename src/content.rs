@@ -4,7 +4,7 @@ use {
     crate::{
         kdl_fields::line_and_column,
         metadata::{Metadata, parse_source},
-        routing::route_path_for_source,
+        routing::{route_path_for_source, split_date_prefix},
     },
     std::{
         fmt, fs,
@@ -131,7 +131,7 @@ fn load_page(content_root: &Path, path: &Path) -> Result<Option<ContentPage>, Co
         path: path.to_owned(),
         source: error,
     })?;
-    let (metadata, markdown) = parse_source(&text).map_err(|error| {
+    let (mut metadata, markdown) = parse_source(&text).map_err(|error| {
         let (line, column) = line_and_column(&text, error.offset);
         ContentError::Source {
             path: path.to_owned(),
@@ -139,6 +139,11 @@ fn load_page(content_root: &Path, path: &Path) -> Result<Option<ContentPage>, Co
             column,
             message: error.message,
         }
+    })?;
+
+    apply_file_name_date(source, &mut metadata).map_err(|message| ContentError::Page {
+        path: path.to_owned(),
+        message,
     })?;
 
     let modified = fs::metadata(path)
@@ -153,6 +158,38 @@ fn load_page(content_root: &Path, path: &Path) -> Result<Option<ContentPage>, Co
         markdown: markdown.to_owned(),
         modified,
     }))
+}
+
+/// A `YYYY-MM-DD-` file name prefix supplies `date` when frontmatter has none. When both exist, the
+/// date parts must agree; frontmatter may add a time and an offset.
+fn apply_file_name_date(source: &Path, metadata: &mut Metadata) -> Result<(), String> {
+    let is_index = source.file_name().is_some_and(|name| name == "index.md");
+    let Some(stem) = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|_| !is_index)
+    else {
+        return Ok(());
+    };
+    let Some((file_date, _)) = split_date_prefix(stem)? else {
+        return Ok(());
+    };
+    match metadata.date {
+        None => {
+            let midnight = file_date
+                .with_time(time::Time::MIDNIGHT)
+                .assume_offset(time::UtcOffset::UTC);
+            metadata.date = Some(midnight);
+        }
+        Some(date) if date.date() != file_date => {
+            return Err(format!(
+                "the file name date {file_date} does not match `date` {}",
+                date.date()
+            ));
+        }
+        Some(_) => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -217,6 +254,74 @@ mod tests {
             lines[1].contains("nested/typo.md:3:3: `wieght`"),
             "{report}"
         );
+    }
+
+    #[test]
+    fn file_name_dates_fill_or_must_match_frontmatter() {
+        let root = content(&[
+            ("journal/2024-11-08-plain.md", "+++\ntitle \"Plain\"\n+++\n"),
+            (
+                "journal/2024-11-08-timed.md",
+                "+++\ntitle \"Timed\"\ndate \"2024-11-08T21:30:00-05:00\"\n+++\n",
+            ),
+            ("journal/undated.md", "+++\ntitle \"Undated\"\n+++\n"),
+        ]);
+        let pages = load_content(root.path()).unwrap();
+        let date = |source: &str| {
+            let page = pages
+                .iter()
+                .find(|page| page.source == Path::new(source))
+                .unwrap();
+            page.metadata.date.map(|date| date.to_string())
+        };
+
+        assert_eq!(
+            date("journal/2024-11-08-plain.md").as_deref(),
+            Some("2024-11-08 0:00:00.0 +00:00:00")
+        );
+        // Frontmatter wins when the date parts agree, keeping its time and offset.
+        assert_eq!(
+            date("journal/2024-11-08-timed.md").as_deref(),
+            Some("2024-11-08 21:30:00.0 -05:00:00")
+        );
+        assert_eq!(date("journal/undated.md"), None);
+        let route_paths: Vec<_> = pages
+            .iter()
+            .map(|page| page.route_path.clone().unwrap())
+            .collect();
+        assert_eq!(
+            route_paths,
+            ["journal/plain", "journal/timed", "journal/undated"]
+        );
+    }
+
+    #[test]
+    fn file_name_date_problems_are_errors() {
+        let root = content(&[
+            (
+                "journal/2024-11-08-mismatch.md",
+                "+++\ntitle \"Mismatch\"\ndate \"2024-11-09\"\n+++\n",
+            ),
+            ("journal/2024-02-30-typo.md", "+++\ntitle \"Typo\"\n+++\n"),
+        ]);
+        let report = load_content(root.path()).unwrap_err().to_string();
+
+        assert!(
+            report.contains("2024-11-08-mismatch.md: the file name date 2024-11-08 does not match `date` 2024-11-09"),
+            "{report}"
+        );
+        assert!(
+            report.contains("2024-02-30-typo.md: the file name starts with `2024-02-30`, which is not a valid date"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn index_pages_ignore_dated_directory_names() {
+        let root = content(&[("2024-11-08-trip/index.md", "+++\ntitle \"Trip\"\n+++\n")]);
+        let pages = load_content(root.path()).unwrap();
+        assert_eq!(pages[0].metadata.date, None);
+        assert_eq!(pages[0].route_path.as_deref(), Some("2024-11-08-trip"));
     }
 
     #[test]

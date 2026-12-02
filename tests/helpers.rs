@@ -197,3 +197,22 @@ fn pages_outside_collections_need_no_date_and_take_updated_from_the_file() {
         "date=[] updated=[2026-03-04T00:00:00Z]"
     );
 }
+
+/// A landing page shows a few entries of any collection by slicing it; no extra feature needed.
+#[test]
+fn any_page_can_show_part_of_a_collection() {
+    let site = Site::new(&[
+        ("site.kdl", BLOG_CONFIG),
+        (
+            "_layout.html",
+            r#"{% for post in collection("blog")[:2] %}{{ post.title }} {% endfor %}| {{ collection("blog") | length }}"#,
+        ),
+        ("index.md", &page("Home", "", "")),
+        ("blog/a.md", &dated("A", "2026-01-01")),
+        ("blog/b.md", &dated("B", "2026-01-02")),
+        ("blog/c.md", &dated("C", "2026-01-03")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(site.output("index.html"), "C B | 3");
+}
