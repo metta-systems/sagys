@@ -1,0 +1,210 @@
+//! Discovery and loading of Markdown pages.
+
+use {
+    crate::{
+        metadata::{Metadata, parse_source},
+        routing::route_path_for_source,
+    },
+    std::{
+        fmt, fs,
+        path::{Path, PathBuf},
+    },
+    thiserror::Error,
+    walkdir::WalkDir,
+};
+
+#[derive(Debug, Clone)]
+pub struct ContentPage {
+    /// Path relative to the content root; the stable page identity.
+    pub source: PathBuf,
+    /// Path-derived route; `slug` is not applied here.
+    pub route_path: Option<String>,
+    pub metadata: Metadata,
+    /// Markdown without frontmatter.
+    pub markdown: String,
+}
+
+#[derive(Debug, Error)]
+pub enum ContentError {
+    #[error("{}:{line}:{column}: {message}", path.display())]
+    Metadata {
+        path: PathBuf,
+        line: usize,
+        column: usize,
+        message: String,
+    },
+    #[error("{}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("cannot list content: {0}")]
+    Walk(#[from] walkdir::Error),
+    #[error("{}: path is not valid UTF-8", .0.display())]
+    NonUtf8Path(PathBuf),
+}
+
+/// Every problem found while loading, so that authors can fix them in one go.
+#[derive(Debug, Error)]
+pub struct ContentErrors(pub Vec<ContentError>);
+
+impl fmt::Display for ContentErrors {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, error) in self.0.iter().enumerate() {
+            if index > 0 {
+                writeln!(formatter)?;
+            }
+            write!(formatter, "{error}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Load all public pages below `content_root`, in a deterministic order.
+pub fn load_content(content_root: &Path) -> Result<Vec<ContentPage>, ContentErrors> {
+    let mut pages = Vec::new();
+    let mut errors = Vec::new();
+
+    for entry in WalkDir::new(content_root).sort_by_file_name() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                errors.push(error.into());
+                continue;
+            }
+        };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        match load_page(content_root, entry.path()) {
+            Ok(page) => pages.extend(page),
+            Err(error) => errors.push(error),
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(pages)
+    } else {
+        Err(ContentErrors(errors))
+    }
+}
+
+/// Returns `None` for files that are not public pages.
+fn load_page(content_root: &Path, path: &Path) -> Result<Option<ContentPage>, ContentError> {
+    let source = path
+        .strip_prefix(content_root)
+        .expect("walked files are below the content root");
+    if source.to_str().is_none() {
+        return Err(ContentError::NonUtf8Path(path.to_owned()));
+    }
+    let Some(route_path) = route_path_for_source(source) else {
+        return Ok(None);
+    };
+
+    let text = fs::read_to_string(path).map_err(|error| ContentError::Read {
+        path: path.to_owned(),
+        source: error,
+    })?;
+    let (metadata, markdown) = parse_source(&text).map_err(|error| {
+        let (line, column) = line_and_column(&text, error.offset);
+        ContentError::Metadata {
+            path: path.to_owned(),
+            line,
+            column,
+            message: error.message,
+        }
+    })?;
+
+    Ok(Some(ContentPage {
+        source: source.to_owned(),
+        route_path,
+        metadata,
+        markdown: markdown.to_owned(),
+    }))
+}
+
+/// One-based position of a byte offset, counting columns in characters.
+fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
+    let before = &text[..text.floor_char_boundary(offset)];
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    let line = before.matches('\n').count() + 1;
+    let column = before[line_start..].chars().count() + 1;
+    (line, column)
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, tempfile::TempDir};
+
+    fn content(files: &[(&str, &str)]) -> TempDir {
+        let root = TempDir::new().unwrap();
+        for (path, text) in files {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn loads_public_pages_with_distinct_sources() {
+        let page = "+++\ntitle \"Page\"\n+++\nBody";
+        let root = content(&[
+            ("index.md", page),
+            ("products/index.md", page),
+            ("products/metta/index.md", page),
+            ("products/metta/logo.svg", "<svg/>"),
+            ("products/metta/_layout.html", "layout"),
+            ("_drafts/broken.md", "not a page"),
+            (".git/broken.md", "not a page"),
+        ]);
+        let pages = load_content(root.path()).unwrap();
+
+        let loaded: Vec<_> = pages
+            .iter()
+            .map(|page| (page.source.to_str().unwrap(), page.route_path.as_deref()))
+            .collect();
+        assert_eq!(
+            loaded,
+            [
+                ("index.md", None),
+                ("products/index.md", Some("products")),
+                ("products/metta/index.md", Some("products/metta")),
+            ]
+        );
+        assert!(pages.iter().all(|page| page.markdown == "Body"));
+    }
+
+    #[test]
+    fn reports_every_error_with_its_position() {
+        let root = content(&[
+            ("bare.md", "# No frontmatter"),
+            ("good.md", "+++\ntitle \"Good\"\n+++\n"),
+            ("nested/typo.md", "+++\ntitle \"Typo\"\n  wieght 1\n+++\n"),
+        ]);
+        let report = load_content(root.path()).unwrap_err().to_string();
+
+        let lines: Vec<_> = report.lines().collect();
+        assert_eq!(lines.len(), 2, "{report}");
+        assert!(
+            lines[0].contains("bare.md:1:1: missing frontmatter"),
+            "{report}"
+        );
+        assert!(
+            lines[1].contains("nested/typo.md:3:3: `wieght`"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn missing_content_root_is_an_error() {
+        let root = TempDir::new().unwrap();
+        assert!(load_content(&root.path().join("absent")).is_err());
+    }
+
+    #[test]
+    fn columns_count_characters() {
+        assert_eq!(line_and_column("ab\nпривет x", 16), (2, 8));
+        assert_eq!(line_and_column("", 0), (1, 1));
+    }
+}

@@ -7,8 +7,11 @@ edition = "2024"
 license = "BlueOak-1.0.0"
 
 [dependencies]
+kdl = { version = "6", default-features = false, features = ["span"] }
 maudit = "0.12"
 minijinja = "3"
+thiserror = "2"
+time = { version = "0.3", features = ["parsing"] }
 walkdir = "2"
 rss = "2"
 scraper = "0.29"
