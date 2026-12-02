@@ -45,7 +45,7 @@ fn markdown_links_point_to_page_urls() {
     );
     assert_eq!(
         site.output("products/metta/architecture/scheduling/index.html"),
-        "<p><a href=\"/products/metta-os/\" title=\"Metta overview\">Overview</a></p>\n<h2 id=\"queues\">Queues</h2>\n"
+        "<p><a href=\"/products/metta-os/\" title=\"Metta overview\">Overview</a></p>\n<span id=\"continue-reading\"></span>\n<h2 id=\"queues\">Queues</h2>\n"
     );
 }
 

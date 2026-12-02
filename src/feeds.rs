@@ -38,7 +38,61 @@ pub struct FeedEntry {
     pub url: String,
     pub published: OffsetDateTime,
     pub updated: OffsetDateTime,
-    pub description: Option<String>,
+    pub body: FeedBody,
+}
+
+/// The HTML a feed carries for an entry, with absolute URLs (see [`absolute_links`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedBody {
+    /// The part before `<!-- more -->`.
+    Summary(String),
+    /// The whole page, for pages without a summary marker.
+    Content(String),
+}
+
+impl FeedBody {
+    fn html(&self) -> &str {
+        match self {
+            Self::Summary(html) | Self::Content(html) => html,
+        }
+    }
+}
+
+/// `html` with its site-relative links made absolute, since feed readers show entries away from
+/// the site: root-relative URLs (`/journal/jtag/`, already carrying the base path) get the origin of
+/// `base_url`, and fragment-only links (`#continue-reading`, footnotes) point into `page_url`.
+pub fn absolute_links(html: &str, base_url: &str, page_url: &str) -> String {
+    let origin = Url::parse(base_url)
+        .expect("base-url is validated with the configuration")
+        .origin()
+        .ascii_serialization();
+    let mut result = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(position) = next_url_attribute(rest) {
+        let (before, after) = rest.split_at(position);
+        result.push_str(before);
+        // Only attributes count, not text such as highlighted HTML source, where `<` is escaped.
+        let inside_tag = result.rfind('<') > result.rfind('>');
+        if inside_tag && after.starts_with('/') && !after.starts_with("//") {
+            result.push_str(&origin);
+        } else if inside_tag && after.starts_with('#') {
+            result.push_str(page_url);
+        }
+        // Copy one character so the scan moves past this attribute.
+        let first = after.chars().next().map_or(0, char::len_utf8);
+        result.push_str(&after[..first]);
+        rest = &after[first..];
+    }
+    result.push_str(rest);
+    result
+}
+
+/// The byte position of the next `href` or `src` attribute value in `html`.
+fn next_url_attribute(html: &str) -> Option<usize> {
+    ["href=\"", "href='", "src=\"", "src='"]
+        .iter()
+        .filter_map(|prefix| html.find(prefix).map(|position| position + prefix.len()))
+        .min()
 }
 
 /// An absolute, percent-encoded URL for a site path such as `/sub/notes/привет/`.
@@ -79,7 +133,7 @@ pub fn rss(channel: &FeedChannel, entries: &[FeedEntry]) -> String {
                         .format(&Rfc2822)
                         .expect("dates format as RFC 2822"),
                 ))
-                .description(entry.description.clone())
+                .description(Some(entry.body.html().to_owned()))
                 .build()
         })
         .collect();
@@ -89,7 +143,8 @@ pub fn rss(channel: &FeedChannel, entries: &[FeedEntry]) -> String {
         .description(channel.description.clone())
         .items(items)
         .build();
-    format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n{channel}\n")
+    // The channel writes its own XML declaration.
+    format!("{channel}\n")
 }
 
 pub fn atom(channel: &FeedChannel, entries: &[FeedEntry]) -> String {
@@ -136,8 +191,19 @@ pub fn atom(channel: &FeedChannel, entries: &[FeedEntry]) -> String {
             "    <updated>{}</updated>\n",
             timestamp(entry.updated.max(entry.published))
         ));
-        if let Some(description) = &entry.description {
-            xml.push_str(&format!("    <summary>{}</summary>\n", escape(description)));
+        match &entry.body {
+            FeedBody::Summary(html) => {
+                xml.push_str(&format!(
+                    "    <summary type=\"html\">{}</summary>\n",
+                    escape(html)
+                ));
+            }
+            FeedBody::Content(html) => {
+                xml.push_str(&format!(
+                    "    <content type=\"html\">{}</content>\n",
+                    escape(html)
+                ));
+            }
         }
         xml.push_str("  </entry>\n");
     }
@@ -176,14 +242,14 @@ mod tests {
                 url: "https://example.com/blog/older/".to_owned(),
                 published: day(1),
                 updated: day(1),
-                description: None,
+                body: FeedBody::Content("<p>Whole post</p>".to_owned()),
             },
             FeedEntry {
                 title: "Newer <b>".to_owned(),
                 url: "https://example.com/blog/newer/".to_owned(),
                 published: day(2),
                 updated: day(3),
-                description: Some("A & B".to_owned()),
+                body: FeedBody::Summary("<p>A &amp; B</p>".to_owned()),
             },
         ]
     }
@@ -207,6 +273,9 @@ mod tests {
     #[test]
     fn rss_is_valid_and_newest_first() {
         let xml = rss(&channel(), &entries());
+        // Exactly one declaration, at the very start: strict XML parsers reject a second one.
+        assert!(xml.starts_with("<?xml version=\"1.0\""), "{xml}");
+        assert_eq!(xml.matches("<?xml").count(), 1, "{xml}");
         let parsed = rss::Channel::read_from(xml.as_bytes()).unwrap();
 
         assert_eq!(parsed.title(), "Notes & <things>");
@@ -220,8 +289,9 @@ mod tests {
         );
         assert!(items[0].guid().unwrap().is_permalink());
         assert_eq!(items[0].pub_date(), Some("Wed, 02 Dec 2026 00:00:00 +0000"));
-        assert_eq!(items[0].description(), Some("A & B"));
+        assert_eq!(items[0].description(), Some("<p>A &amp; B</p>"));
         assert_eq!(items[1].title(), Some("Older"));
+        assert_eq!(items[1].description(), Some("<p>Whole post</p>"));
     }
 
     #[test]
@@ -243,7 +313,38 @@ mod tests {
         let older = xml.find("<title>Older</title>").unwrap();
         assert!(newer < older, "newest first");
         assert!(xml.contains("<published>2026-12-02T00:00:00Z</published>\n    <updated>2026-12-03T00:00:00Z</updated>"));
-        assert!(xml.contains("<summary>A &amp; B</summary>"));
+        assert!(
+            xml.contains(r#"<summary type="html">&lt;p&gt;A &amp;amp; B&lt;/p&gt;</summary>"#),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r#"<content type="html">&lt;p&gt;Whole post&lt;/p&gt;</content>"#),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn links_in_feed_html_become_absolute() {
+        let html = concat!(
+            r#"<a href="/sub/journal/jtag/">post</a> <img src="/sub/journal/board.jpg" alt="">"#,
+            r##" <sup><a href="#note">1</a></sup> <a href='/sub/x/'>single</a>"##,
+            r#" <a href="https://other.org/">ext</a> <a href="//cdn.org/x.js">cdn</a>"#,
+            r#" <a href="mailto:a@b.c">mail</a> <p>href="/not-an-attribute-value"</p> привет"#,
+        );
+        let absolute = absolute_links(
+            html,
+            "https://example.com/sub",
+            "https://example.com/sub/journal/jtag/",
+        );
+        assert_eq!(
+            absolute,
+            concat!(
+                r#"<a href="https://example.com/sub/journal/jtag/">post</a> <img src="https://example.com/sub/journal/board.jpg" alt="">"#,
+                r##" <sup><a href="https://example.com/sub/journal/jtag/#note">1</a></sup> <a href='https://example.com/sub/x/'>single</a>"##,
+                r#" <a href="https://other.org/">ext</a> <a href="//cdn.org/x.js">cdn</a>"#,
+                r#" <a href="mailto:a@b.c">mail</a> <p>href="/not-an-attribute-value"</p> привет"#,
+            )
+        );
     }
 
     #[test]

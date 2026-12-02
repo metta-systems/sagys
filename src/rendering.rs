@@ -7,7 +7,10 @@ use {
         collections::{Pagination, collection_members, paginated_route_path, paginations},
         config::SiteConfig,
         content::{ContentError, ContentErrors, ContentPage, load_content},
-        feeds::{FeedChannel, FeedEntry, GeneratedFile, absolute_url, atom, rss},
+        feeds::{
+            FeedBody, FeedChannel, FeedEntry, GeneratedFile, absolute_links, absolute_url, atom,
+            rss,
+        },
         index::{PageId, SiteIndex},
         links::{LinkTargets, normalize},
         markdown::{
@@ -158,41 +161,7 @@ impl Site {
             paginations: &paginations,
             taxonomies: &taxonomies,
         };
-        let summaries: Vec<_> = pages
-            .iter()
-            .map(|page| page_value(page, &page_url(page), &taxonomy_names))
-            .collect();
         let site_url = |route_path: Option<&str>| format!("{base_path}{}", route_url(route_path));
-        let term_values: Vec<Vec<Value>> = taxonomies
-            .iter()
-            .map(|taxonomy| {
-                let terms = taxonomy.terms.iter().map(|term| {
-                    let pages: Vec<_> = term
-                        .pages
-                        .iter()
-                        .map(|&page_id| summaries[page_id].clone())
-                        .collect();
-                    context! {
-                        name => term.name.clone(),
-                        url => site_url(Some(&taxonomy.term_route_path(term))),
-                        count => term.pages.len(),
-                        pages,
-                    }
-                });
-                terms.collect()
-            })
-            .collect();
-        let taxonomy_values: Vec<Value> = taxonomies
-            .iter()
-            .zip(&term_values)
-            .map(|(taxonomy, terms)| {
-                context! {
-                    name => taxonomy.name.clone(),
-                    url => site_url(Some(&taxonomy.path)),
-                    terms => terms.clone(),
-                }
-            })
-            .collect();
         let content_assets = discover_assets(content_root, true);
         let static_assets = discover_assets(static_dir, false);
         let (assets, mut errors) = match (content_assets, static_assets) {
@@ -238,7 +207,18 @@ impl Site {
             }
             None => None,
         };
-        let mut generated_files = collection_feeds(&config, &index, &collections, &page_url);
+        // Feeds carry rendered Markdown, so their contents are written after rendering; their
+        // outputs are reserved now for the collision check and for links to them.
+        let mut generated_files: Vec<_> = config
+            .collections
+            .iter()
+            .flat_map(|collection| [&collection.rss, &collection.atom])
+            .flatten()
+            .map(|output| GeneratedFile {
+                output: output.clone(),
+                contents: String::new(),
+            })
+            .collect();
         if let (Some(highlighter), Some(stylesheet)) = (
             &highlighter,
             config
@@ -371,6 +351,51 @@ impl Site {
                     rendered_markdown.push(RenderedMarkdown::default());
                 }
             }
+        }
+        let summaries: Vec<_> = pages
+            .iter()
+            .zip(&rendered_markdown)
+            .map(|(page, rendered)| {
+                let summary = rendered.summary.as_deref();
+                page_value(page, &page_url(page), &taxonomy_names, summary)
+            })
+            .collect();
+        let term_values: Vec<Vec<Value>> = taxonomies
+            .iter()
+            .map(|taxonomy| {
+                let terms = taxonomy.terms.iter().map(|term| {
+                    let pages: Vec<_> = term
+                        .pages
+                        .iter()
+                        .map(|&page_id| summaries[page_id].clone())
+                        .collect();
+                    context! {
+                        name => term.name.clone(),
+                        url => site_url(Some(&taxonomy.term_route_path(term))),
+                        count => term.pages.len(),
+                        pages,
+                    }
+                });
+                terms.collect()
+            })
+            .collect();
+        let taxonomy_values: Vec<Value> = taxonomies
+            .iter()
+            .zip(&term_values)
+            .map(|(taxonomy, terms)| {
+                context! {
+                    name => taxonomy.name.clone(),
+                    url => site_url(Some(&taxonomy.path)),
+                    terms => terms.clone(),
+                }
+            })
+            .collect();
+        for feed in collection_feeds(&config, &index, &collections, &page_url, &rendered_markdown) {
+            let reserved = generated_files
+                .iter_mut()
+                .find(|generated| generated.output == feed.output)
+                .expect("every feed output is reserved before rendering");
+            reserved.contents = feed.contents;
         }
         let lookups = TemplateLookups {
             targets: Arc::clone(&link_targets),
@@ -646,6 +671,7 @@ impl Site {
                 page,
                 &self.numbered_url(page_id, number),
                 &self.taxonomy_names,
+                self.rendered_markdown[page_id].summary.as_deref(),
             )
         };
         let page_context = context! {
@@ -692,6 +718,7 @@ fn collection_feeds(
     index: &SiteIndex,
     members: &std::collections::BTreeMap<String, Vec<PageId>>,
     page_url: &dyn Fn(&ContentPage) -> String,
+    rendered_markdown: &[RenderedMarkdown],
 ) -> Vec<GeneratedFile> {
     let mut feeds = Vec::new();
     for collection in &config.collections {
@@ -711,12 +738,18 @@ fn collection_feeds(
             .map(|&page_id| {
                 let page = index.page(page_id);
                 let published = page.metadata.date.expect("collection members have a date");
+                let url = absolute_url(base_url, &page_url(page));
+                let rendered = &rendered_markdown[page_id];
+                let body = match &rendered.summary {
+                    Some(summary) => FeedBody::Summary(absolute_links(summary, base_url, &url)),
+                    None => FeedBody::Content(absolute_links(&rendered.html, base_url, &url)),
+                };
                 FeedEntry {
                     title: page.metadata.title.clone(),
-                    url: absolute_url(base_url, &page_url(page)),
+                    url,
                     published,
                     updated: page.metadata.updated.unwrap_or(published),
-                    description: page.metadata.description.clone(),
+                    body,
                 }
             })
             .collect();
@@ -978,6 +1011,7 @@ fn generated_page_value(title: Value, url: Value, taxonomy_names: &[String]) -> 
         ("tags", Value::from(Vec::<Value>::new())),
         ("draft", Value::from(false)),
         ("extra", Value::from_pairs(Vec::<(String, Value)>::new())),
+        ("summary", Value::from(())),
         ("url", url),
         ("source", Value::from(())),
     ];
@@ -986,7 +1020,12 @@ fn generated_page_value(title: Value, url: Value, taxonomy_names: &[String]) -> 
 
 /// A page's metadata as exposed to templates, as `page` and in page lists. Every declared taxonomy
 /// other than `tags` adds a field listing the page's terms, empty when it lists none.
-fn page_value(page: &ContentPage, url: &str, taxonomy_names: &[String]) -> Value {
+fn page_value(
+    page: &ContentPage,
+    url: &str,
+    taxonomy_names: &[String],
+    summary: Option<&str>,
+) -> Value {
     let metadata = &page.metadata;
     let timestamp = |timestamp: Option<time::OffsetDateTime>| {
         timestamp.map(|timestamp| timestamp.format(&Rfc3339).expect("valid timestamps format"))
@@ -1000,6 +1039,7 @@ fn page_value(page: &ContentPage, url: &str, taxonomy_names: &[String]) -> Value
         ("tags", Value::from(metadata.tags.clone())),
         ("draft", Value::from(metadata.draft)),
         ("extra", Value::from_pairs(metadata.extra.clone())),
+        ("summary", summary_value(summary, url)),
         ("url", Value::from(url)),
         (
             "source",
@@ -1024,6 +1064,19 @@ fn with_taxonomy_fields(
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value));
     Value::from_pairs(fields.chain(taxonomy_fields).collect::<Vec<_>>())
+}
+
+/// A page's excerpt for templates, as trusted HTML. It is shown on other pages too, such as a
+/// journal's list, so its fragment-only links (footnotes) point into the page itself.
+fn summary_value(summary: Option<&str>, page_url: &str) -> Value {
+    match summary {
+        Some(summary) => Value::from_safe_string(
+            summary
+                .replace("href=\"#", &format!("href=\"{page_url}#"))
+                .replace("href='#", &format!("href='{page_url}#")),
+        ),
+        None => Value::from(()),
+    }
 }
 
 /// The content-root-relative template name of a page's layout.

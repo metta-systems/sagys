@@ -53,7 +53,6 @@ fn feeds_list_published_posts_newest_first_with_absolute_urls() {
             "https://example.com/sub/blog/old/",
         ]
     );
-    assert_eq!(channel.items()[1].description(), Some("First & oldest"));
 
     let atom = site.output("blog/atom.xml");
     assert!(
@@ -64,10 +63,6 @@ fn feeds_list_published_posts_newest_first_with_absolute_urls() {
         atom.contains(
             "<updated>2026-03-01T00:00:00Z</updated>\n  <author><name>Site</name></author>"
         ),
-        "{atom}"
-    );
-    assert!(
-        atom.contains("<summary>First &amp; oldest</summary>"),
         "{atom}"
     );
     assert!(!atom.contains("Soon"), "{atom}");
@@ -113,4 +108,67 @@ fn feeds_collide_with_other_outputs() {
         "{error}"
     );
     assert!(error.contains("site.kdl"), "{error}");
+}
+
+#[test]
+fn feeds_carry_excerpts_with_absolute_links_and_file_name_dates() {
+    let site = Site::new(&[
+        ("site.kdl", FEEDS),
+        ("_layout.html", "{{ content }}"),
+        ("index.md", &page("Home", "", "")),
+        ("blog/index.md", &page("Blog", "", "")),
+        (
+            "blog/2026-05-01-marked.md",
+            &page(
+                "Marked",
+                "",
+                "Teaser with a [link](/blog/index.md) and a note[^1].\n\nStill teaser.\n\n<!-- more -->\n\nHidden rest.\n\n[^1]: The note.",
+            ),
+        ),
+        (
+            "blog/2026-04-01-plain.md",
+            &page("Plain", "", "First paragraph.\n\nSecond paragraph."),
+        ),
+        (
+            "blog/2026-03-01-short.md",
+            &page("Short", "", "Only one paragraph."),
+        ),
+    ]);
+    site.build().unwrap();
+
+    let rss = site.output("blog/rss.xml");
+    let channel = rss::Channel::read_from(rss.as_bytes()).unwrap();
+    let items = channel.items();
+    let titles: Vec<_> = items.iter().map(|item| item.title().unwrap()).collect();
+    assert_eq!(
+        titles,
+        ["Marked", "Plain", "Short"],
+        "dates come from the file names"
+    );
+    assert_eq!(items[0].pub_date(), Some("Fri, 01 May 2026 00:00:00 +0000"));
+
+    let marked = items[0].description().unwrap();
+    assert!(marked.contains("Still teaser."), "{marked}");
+    assert!(!marked.contains("Hidden rest"), "{marked}");
+    assert!(
+        marked.contains(r#"href="https://example.com/sub/blog/""#),
+        "{marked}"
+    );
+    assert!(
+        marked.contains(r#"href="https://example.com/sub/blog/marked/#"#),
+        "footnote links point into the post: {marked}"
+    );
+    // The rss crate trims the trailing newline.
+    assert_eq!(items[1].description(), Some("<p>First paragraph.</p>"));
+    assert_eq!(items[2].description(), Some("<p>Only one paragraph.</p>"));
+
+    let atom = site.output("blog/atom.xml");
+    assert_eq!(atom.matches("<summary type=\"html\">").count(), 2, "{atom}");
+    assert_eq!(atom.matches("<content type=\"html\">").count(), 1, "{atom}");
+
+    // The anchor that "read more" links jump to.
+    assert!(
+        site.output("blog/plain/index.html")
+            .contains("<p>First paragraph.</p>\n<span id=\"continue-reading\"></span>"),
+    );
 }

@@ -59,10 +59,17 @@ impl CodeBlockRenderer for MermaidRenderer {
     }
 }
 
+/// The id of the anchor that replaces the summary marker, as in Zola, so "read more" links can jump
+/// to where the summary ends.
+pub const CONTINUE_READING_ID: &str = "continue-reading";
+
 /// A page's rendered Markdown.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RenderedMarkdown {
     pub html: String,
+    /// The page's excerpt: the HTML before its first `<!-- more -->` line or, without one, up to the
+    /// end of its first top-level paragraph when more content follows it. `None` otherwise.
+    pub summary: Option<String>,
     /// The languages of the page's code blocks, so layouts can load scripts such as `mermaid.js`
     /// only where needed.
     pub code_languages: BTreeSet<String>,
@@ -165,9 +172,21 @@ pub fn render_markdown(
     let mut output: Vec<Event> = Vec::with_capacity(events.len());
     let mut used_ids = HashSet::new();
     let mut code_languages = BTreeSet::new();
+    // Where the summary ends in `output`: the start of the first marker's HTML block.
+    let mut summary_end = None;
     let mut index = 0;
     while index < events.len() {
         match &events[index] {
+            Event::Html(text)
+                if summary_end.is_none()
+                    && is_summary_marker(text)
+                    && matches!(output.last(), Some(Event::Start(Tag::HtmlBlock))) =>
+            {
+                summary_end = Some(output.len() - 1);
+                output.push(Event::Html(
+                    format!("<span id=\"{CONTINUE_READING_ID}\"></span>\n").into(),
+                ));
+            }
             Event::Start(Tag::Heading {
                 level,
                 id,
@@ -251,12 +270,59 @@ pub fn render_markdown(
     if !problems.is_empty() {
         return Err(problems);
     }
+    // Without a marker the excerpt is everything up to the first top-level paragraph, and the
+    // anchor goes after it, so "read more" links work on every page that has an excerpt.
+    // A page that ends with that paragraph has nothing more to read, so it gets no excerpt.
+    if summary_end.is_none()
+        && let Some(end) = first_paragraph_end(&output)
+        && end < output.len()
+    {
+        output.insert(
+            end,
+            Event::Html(format!("<span id=\"{CONTINUE_READING_ID}\"></span>\n").into()),
+        );
+        summary_end = Some(end);
+    }
+    let summary = summary_end.map(|end| {
+        let mut summary = String::new();
+        html::push_html(&mut summary, output[..end].iter().cloned());
+        summary
+    });
     let mut html_output = String::new();
     html::push_html(&mut html_output, output.into_iter());
     Ok(RenderedMarkdown {
         html: html_output,
+        summary,
         code_languages,
     })
+}
+
+/// The position just after the end of the first paragraph that is not inside a list, quote or
+/// other container.
+fn first_paragraph_end(events: &[Event]) -> Option<usize> {
+    let mut depth = 0usize;
+    for (position, event) in events.iter().enumerate() {
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(end) => {
+                depth -= 1;
+                if depth == 0 && matches!(end, TagEnd::Paragraph) {
+                    return Some(position + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether an HTML block is the summary marker, `<!-- more -->`, on a line of its own; spacing
+/// inside the comment does not matter.
+fn is_summary_marker(html: &str) -> bool {
+    html.trim()
+        .strip_prefix("<!--")
+        .and_then(|rest| rest.strip_suffix("-->"))
+        .is_some_and(|inner| inner.trim() == "more")
 }
 
 /// The plain text of a heading, from the events after its start up to its end.
@@ -316,6 +382,74 @@ mod tests {
                 "<h2 id=\"the-gdb-tool\">The <code>gdb</code> tool</h2>\n",
             )
         );
+    }
+
+    #[test]
+    fn the_more_marker_ends_the_summary_and_becomes_an_anchor() {
+        let rendered = render_with(
+            "Intro with a note[^1].\n\n- a list\n\n<!--more-->\n\nThe rest.\n\n<!-- more -->\n\nEnd.\n\n[^1]: The note.",
+            &CodeBlockRenderers::default(),
+        );
+        let summary = rendered.summary.expect("a summary");
+        assert!(summary.starts_with("<p>Intro with a note"), "{summary}");
+        assert!(summary.ends_with("<li>a list</li>\n</ul>\n"), "{summary}");
+        assert!(!summary.contains("The rest"), "{summary}");
+        assert!(!summary.contains("continue-reading"), "{summary}");
+
+        let html = rendered.html;
+        assert_eq!(
+            html.matches("<span id=\"continue-reading\"></span>")
+                .count(),
+            1,
+            "{html}"
+        );
+        assert!(!html.contains("<!--more-->"), "{html}");
+        // Only the first marker counts; later ones stay comments.
+        assert!(html.contains("<!-- more -->"), "{html}");
+        assert!(
+            html.contains("The rest") && html.contains("The note"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn without_a_marker_the_first_paragraph_is_the_summary() {
+        let rendered = render_with(
+            "# Title\n\n- a list item\n\n> a quote\n\nFirst, with <!-- more --> inline.\n\nSecond.\n\n```html\n<!-- more -->\n```",
+            &CodeBlockRenderers::default(),
+        );
+        assert_eq!(
+            rendered.summary.as_deref(),
+            Some(concat!(
+                "<h1 id=\"title\">Title</h1>\n<ul>\n<li>a list item</li>\n</ul>\n",
+                "<blockquote>\n<p>a quote</p>\n</blockquote>\n",
+                "<p>First, with <!-- more --> inline.</p>\n",
+            ))
+        );
+        let html = rendered.html;
+        assert!(
+            html.contains("inline.</p>\n<span id=\"continue-reading\"></span>\n<p>Second.</p>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn without_more_to_read_there_is_no_summary() {
+        for markdown in [
+            "# Title\n\n- only\n- a list",
+            "# Title\n\nJust one paragraph.",
+        ] {
+            let rendered = render_with(markdown, &CodeBlockRenderers::default());
+            assert_eq!(rendered.summary, None, "{markdown}");
+            assert!(
+                !rendered.html.contains("continue-reading"),
+                "{}",
+                rendered.html
+            );
+        }
+        // An explicit marker always makes a summary, even with nothing after it.
+        let rendered = render_with("Teaser.\n\n<!-- more -->", &CodeBlockRenderers::default());
+        assert_eq!(rendered.summary.as_deref(), Some("<p>Teaser.</p>\n"));
     }
 
     #[test]

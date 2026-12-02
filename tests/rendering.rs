@@ -261,3 +261,34 @@ fn non_ascii_page_urls_stay_literal() {
 
     assert_eq!(site.output("notes/привет/index.html"), "/notes/привет/");
 }
+
+#[test]
+fn page_summaries_are_excerpts_for_listings() {
+    let site = Site::new(&[
+        (
+            "site.kdl",
+            "site { title \"Site\"; }\ncollection \"blog\" { path \"blog\"; }",
+        ),
+        ("_layout.html", "{{ content }}"),
+        (
+            "blog/_list.html",
+            "{% for post in collection(\"blog\") %}[{{ post.title }}: {% if post.summary %}{{ post.summary }}<a href=\"{{ post.url }}#continue-reading\">more</a>{% else %}none{% endif %}]{% endfor %}",
+        ),
+        ("blog/index.md", &page("Blog", "layout \"_list.html\"", "")),
+        (
+            "blog/2026-01-02-noted.md",
+            &page("Noted", "", "A claim[^1].\n\nMore.\n\n[^1]: Source."),
+        ),
+        ("blog/2026-01-01-short.md", &page("Short", "", "Just this.")),
+    ]);
+    site.build().unwrap();
+
+    let listing = site.output("blog/index.html");
+    assert!(listing.starts_with("[Noted: <p>A claim<sup"), "{listing}");
+    assert!(
+        listing.contains(r##"href="/blog/noted/#"##),
+        "footnote links in summaries point into the post: {listing}"
+    );
+    assert!(!listing.contains("More."), "{listing}");
+    assert!(listing.ends_with("[Short: none]"), "{listing}");
+}
