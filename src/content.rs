@@ -42,6 +42,17 @@ pub enum ContentError {
     Layout { path: PathBuf, message: String },
     #[error("{message}")]
     Template { message: String },
+    #[error("`{output}` is produced by both {} and {}", first.display(), second.display())]
+    Collision {
+        output: String,
+        first: PathBuf,
+        second: PathBuf,
+    },
+    #[error("cannot copy {}: {source}", path.display())]
+    Copy {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[error("cannot list content: {0}")]
     Walk(#[from] walkdir::Error),
     #[error("{}: path is not valid UTF-8", .0.display())]

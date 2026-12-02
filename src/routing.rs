@@ -1,11 +1,9 @@
 //! One generic Maudit route that serves every content page at any depth.
 
 use {
+    crate::assets::is_public,
     maudit::route::prelude::*,
-    std::{
-        error::Error,
-        path::{Component, Path},
-    },
+    std::{error::Error, path::Path},
 };
 
 /// Renders the page at an index into HTML.
@@ -61,6 +59,11 @@ impl Route<ContentParams, usize> for ContentRoute {
     }
 }
 
+/// The output file Maudit writes for a route path, relative to the output directory.
+pub fn route_output(route_path: Option<&str>) -> String {
+    format!("{}index.html", &route_url(route_path)[1..])
+}
+
 /// The URL Maudit emits for a route path.
 pub fn route_url(route_path: Option<&str>) -> String {
     match route_path {
@@ -78,17 +81,14 @@ pub fn route_path_for_source(source: &Path) -> Option<Option<String>> {
         return None;
     }
 
-    let mut segments = Vec::new();
-    for component in source.with_extension("").components() {
-        let Component::Normal(segment) = component else {
-            return None;
-        };
-        let segment = segment.to_str()?;
-        if segment.starts_with(['_', '.']) {
-            return None;
-        }
-        segments.push(segment.to_owned());
+    if !is_public(source) {
+        return None;
     }
+    let mut segments: Vec<_> = source
+        .with_extension("")
+        .iter()
+        .map(|segment| segment.to_string_lossy().into_owned())
+        .collect();
 
     if segments.last().is_some_and(|segment| segment == "index") {
         segments.pop();

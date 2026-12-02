@@ -1,46 +1,11 @@
 //! Pages rendered through directory-local layouts by a real Maudit build.
 
+mod common;
+
 use {
-    sagys::{build_site, default_build_options},
-    std::{fs, path::Path},
-    tempfile::TempDir,
+    common::{Site, page},
+    std::path::Path,
 };
-
-struct Site {
-    root: TempDir,
-}
-
-impl Site {
-    fn new(files: &[(&str, &str)]) -> Self {
-        let root = TempDir::new().unwrap();
-        for (path, text) in files {
-            let path = root.path().join("content").join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
-        Self { root }
-    }
-
-    fn build(&self) -> Result<(), String> {
-        let mut options = default_build_options();
-        options.output_dir = self.root.path().join("dist");
-        options.static_dir = self.root.path().join("static");
-        options.cache_dir = self.root.path().join("cache");
-        build_site(&self.root.path().join("content"), options).map_err(|error| error.to_string())
-    }
-
-    fn output(&self, path: &str) -> String {
-        fs::read_to_string(self.root.path().join("dist").join(path)).unwrap()
-    }
-
-    fn has_output(&self, path: &str) -> bool {
-        self.root.path().join("dist").join(path).exists()
-    }
-}
-
-fn page(title: &str, extra_frontmatter: &str, body: &str) -> String {
-    format!("+++\ntitle \"{title}\"\n{extra_frontmatter}\n+++\n{body}\n")
-}
 
 #[test]
 fn pages_render_through_their_nearest_or_chosen_layout() {

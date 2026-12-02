@@ -2,12 +2,13 @@
 
 use {
     crate::{
+        assets::{AssetFile, discover_assets, find_collisions},
         content::{ContentError, ContentErrors, ContentPage, load_content},
-        routing::{ContentRoute, route_url},
+        routing::{ContentRoute, route_output, route_url},
     },
     maudit::{content::render_markdown, route::PageContext},
     minijinja::{
-        AutoEscape, Environment, Output, State, UndefinedBehavior, Value, context,
+        AutoEscape, Environment, ErrorKind, Output, State, UndefinedBehavior, Value, context,
         escape_formatter, path_loader,
     },
     std::{
@@ -15,6 +16,7 @@ use {
         error::Error,
         fmt::Write,
         path::{Component, Path, PathBuf},
+        sync::Arc,
     },
     time::format_description::well_known::Rfc3339,
 };
@@ -28,16 +30,50 @@ pub struct Site {
     /// Template name of each page's layout, by page index.
     layouts: Vec<String>,
     templates: Environment<'static>,
+    /// Content assets followed by static files.
+    assets: Vec<AssetFile>,
 }
 
 impl Site {
-    /// Load content and check every layout before anything is built.
-    pub fn load(content_root: &Path) -> Result<Self, ContentErrors> {
+    /// Load content and assets, and check every layout and output path before anything is built.
+    pub fn load(content_root: &Path, static_dir: &Path) -> Result<Self, ContentErrors> {
         let pages = load_content(content_root)?;
-        let templates = template_environment(content_root);
+        let content_assets = discover_assets(content_root, true);
+        let static_assets = discover_assets(static_dir, false);
+        let (assets, mut errors) = match (content_assets, static_assets) {
+            (Ok(mut content_assets), Ok(static_assets)) => {
+                content_assets.extend(static_assets);
+                (content_assets, Vec::new())
+            }
+            (content_assets, static_assets) => {
+                let errors = [content_assets.err(), static_assets.err()];
+                return Err(ContentErrors(errors.into_iter().flatten().collect()));
+            }
+        };
+
+        let page_outputs: Vec<_> = pages
+            .iter()
+            .map(|page| {
+                (
+                    route_output(page.route_path.as_deref()),
+                    content_root.join(&page.source),
+                )
+            })
+            .collect();
+        let outputs = page_outputs
+            .iter()
+            .map(|(output, source)| (output.as_str(), source.as_path()))
+            .chain(
+                assets
+                    .iter()
+                    .map(|asset| (asset.output.as_str(), asset.source.as_path())),
+            );
+        errors.extend(find_collisions(outputs));
+
+        let published_assets = assets.iter().map(|asset| asset.output.clone()).collect();
+        let templates = template_environment(content_root, Arc::new(published_assets));
 
         let mut layouts = Vec::new();
-        let mut errors = Vec::new();
         let mut checked_layouts = HashSet::new();
         for page in &pages {
             let layout = page.metadata.layout.as_deref();
@@ -65,7 +101,12 @@ impl Site {
             pages,
             layouts,
             templates,
+            assets,
         })
+    }
+
+    pub fn assets(&self) -> &[AssetFile] {
+        &self.assets
     }
 
     pub fn into_route(self) -> ContentRoute {
@@ -101,12 +142,43 @@ impl Site {
     }
 }
 
-fn template_environment(content_root: &Path) -> Environment<'static> {
+fn template_environment(
+    content_root: &Path,
+    published_assets: Arc<HashSet<String>>,
+) -> Environment<'static> {
     let mut templates = Environment::new();
     templates.set_loader(path_loader(content_root));
     templates.set_undefined_behavior(UndefinedBehavior::Strict);
     templates.set_formatter(format_value);
+    templates.add_function("asset", move |state: &State, path: &str| {
+        asset_url(&published_assets, state.name(), path)
+    });
     templates
+}
+
+/// The URL of a published asset. A relative path is resolved against the directory of the
+/// template that calls `asset()`, a leading `/` against the content root or static directory.
+fn asset_url(
+    published_assets: &HashSet<String>,
+    template_name: &str,
+    path: &str,
+) -> Result<String, minijinja::Error> {
+    let (base, relative) = match path.strip_prefix('/') {
+        Some(root_relative) => (Path::new(""), root_relative),
+        None => (
+            Path::new(template_name).parent().unwrap_or(Path::new("")),
+            path,
+        ),
+    };
+    let output = normalize(&base.join(relative))
+        .map(|resolved| slash_separated(&resolved))
+        .filter(|output| published_assets.contains(output))
+        .ok_or_else(|| {
+            let message =
+                format!("asset `{path}` (from `{template_name}`) is not a published file");
+            minijinja::Error::new(ErrorKind::InvalidOperation, message)
+        })?;
+    Ok(format!("/{output}"))
 }
 
 /// Like MiniJinja's default, but `none` prints nothing and HTML escaping leaves `/` alone, so
@@ -181,7 +253,7 @@ pub fn resolve_layout(
             .ancestors()
             .map(|directory| directory.join(DEFAULT_LAYOUT))
             .find(|candidate| content_root.join(candidate).is_file())
-            .map(|layout| template_name(&layout))
+            .map(|layout| slash_separated(&layout))
             .ok_or_else(|| {
                 format!("no `{DEFAULT_LAYOUT}` in the page's directory or any parent directory")
             });
@@ -205,7 +277,7 @@ pub fn resolve_layout(
     if !content_root.join(&layout).is_file() {
         return Err(format!("layout `{explicit_layout}` does not exist"));
     }
-    Ok(template_name(&layout))
+    Ok(slash_separated(&layout))
 }
 
 /// Resolve `.` and `..` lexically; `None` if the path leaves its root.
@@ -227,7 +299,7 @@ fn normalize(path: &Path) -> Option<PathBuf> {
 }
 
 /// Template names always use `/`, whatever the platform.
-fn template_name(path: &Path) -> String {
+fn slash_separated(path: &Path) -> String {
     let segments: Vec<_> = path
         .iter()
         .map(|segment| segment.to_string_lossy())
