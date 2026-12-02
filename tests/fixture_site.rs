@@ -211,3 +211,58 @@ fn repeated_builds_are_identical() {
 
     assert_eq!(first.outputs(), second.outputs());
 }
+
+/// Phase 4 exit: only blog posts are in the blog. Notes, misc and products keep their own layouts,
+/// need no dates, and stay out of the blog's list and feeds even when they carry a date.
+#[test]
+fn notes_misc_and_products_stay_out_of_the_blog() {
+    let site = fixture();
+    site.write(
+        "content/notes/dated.md",
+        "+++\ntitle \"Dated note\"\ndate \"2026-12-01\"\n+++\n\nA note that happens to have a date.\n",
+    );
+    site.build().unwrap();
+    let outputs = site.outputs();
+
+    let posts = ["/blog/second-post/", "/blog/first-post/"];
+    let blog_index = text(&outputs, "blog/index.html");
+    let listed: Vec<_> = blog_index
+        .match_indices("<li><a href=\"")
+        .map(|(start, matched)| {
+            let href = &blog_index[start + matched.len()..];
+            &href[..href.find('"').unwrap()]
+        })
+        .collect();
+    assert_eq!(listed, posts);
+
+    let rss = rss::Channel::read_from(outputs["blog/rss.xml"].as_slice()).unwrap();
+    let feed_links: Vec<_> = rss
+        .items()
+        .iter()
+        .map(|item| item.link().unwrap())
+        .collect();
+    assert_eq!(
+        feed_links,
+        posts.map(|post| format!("https://example.com{post}"))
+    );
+    let atom = text(&outputs, "blog/atom.xml");
+    assert_eq!(atom.matches("<entry>").count(), 2, "{atom}");
+    assert!(
+        !atom.contains("Dated note") && !atom.contains("Rust") && !atom.contains("Metta"),
+        "{atom}"
+    );
+
+    // Only blog posts use the blog's post layout.
+    assert!(text(&outputs, "blog/first-post/index.html").contains("<article>"));
+    for page in [
+        "notes/rust/index.html",
+        "notes/dated/index.html",
+        "misc/index.html",
+        "products/metta/index.html",
+    ] {
+        assert!(!text(&outputs, page).contains("<article>"), "{page}");
+    }
+    assert!(
+        text(&outputs, "notes/dated/index.html").contains("A note that happens to have a date.")
+    );
+}
