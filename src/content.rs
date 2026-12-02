@@ -39,7 +39,7 @@ pub enum ContentError {
         source: std::io::Error,
     },
     #[error("{}: {message}", path.display())]
-    Layout { path: PathBuf, message: String },
+    Page { path: PathBuf, message: String },
     #[error("{message}")]
     Template { message: String },
     #[error("`{output}` is produced by both {} and {}", first.display(), second.display())]

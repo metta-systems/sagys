@@ -112,7 +112,7 @@ fn parse_metadata(frontmatter: &str) -> Result<Metadata, MetadataError> {
             "date" => metadata.date = Some(timestamp(node)?),
             "updated" => metadata.updated = Some(timestamp(node)?),
             "layout" => metadata.layout = Some(string(node)?),
-            "slug" => metadata.slug = Some(string(node)?),
+            "slug" => metadata.slug = Some(slug(node)?),
             "weight" => metadata.weight = Some(integer(node)?),
             "tags" => metadata.tags = strings(node)?,
             "draft" => metadata.draft = boolean(node)?,
@@ -181,6 +181,22 @@ fn string(node: &KdlNode) -> Result<String, MetadataError> {
     single(node, "one string", |value| {
         value.as_string().map(str::to_owned)
     })
+}
+
+/// A replacement for the last URL segment of the page.
+fn slug(node: &KdlNode) -> Result<String, MetadataError> {
+    let slug = string(node)?;
+    let is_segment = !slug.is_empty()
+        && !slug.contains(['/', '\\'])
+        && !slug.starts_with(['.', '_'])
+        && slug.trim() == slug;
+    if !is_segment {
+        return Err(node_error(
+            node,
+            "must be one URL segment: no slashes, no surrounding spaces, not starting with `.` or `_`",
+        ));
+    }
+    Ok(slug)
 }
 
 fn integer(node: &KdlNode) -> Result<i64, MetadataError> {
@@ -371,6 +387,13 @@ extra logo="logo.svg" {
         assert!(message("title \"a\"\nextra \"x\"").contains("cannot mix"));
         assert!(message("title \"a\"\nextra a=1 { a 2; }").contains("`a` more than once"));
         assert!(message("title \"a\"\nextra { empty; }").contains("has no value"));
+        for slug in ["", "a/b", "a\\\\b", "..", ".hidden", "_private", " padded"] {
+            let error = message(&format!("title \"a\"\nslug \"{slug}\""));
+            assert!(
+                error.contains("must be one URL segment"),
+                "{slug:?}: {error}"
+            );
+        }
     }
 
     #[test]

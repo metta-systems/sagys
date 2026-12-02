@@ -106,3 +106,76 @@ fn layout_problems_are_reported_before_building() {
     );
     assert!(!Path::new(&site.root.path().join("dist")).exists());
 }
+
+#[test]
+fn catalog_lists_child_products_in_order() {
+    let catalog = r#"{{ page.title }}:{% for product in children %}[{{ product.title }} {{ product.url }} {{ product.description }}]{% endfor %}"#;
+    let site = Site::new(&[
+        ("_layout.html", "{{ page.title }}"),
+        ("index.md", &page("Home", "", "")),
+        ("products/_catalog.html", catalog),
+        (
+            "products/index.md",
+            &page("Products", "layout \"_catalog.html\"", ""),
+        ),
+        (
+            "products/metta/index.md",
+            &page("Metta", "weight 1\ndescription \"OS\"", ""),
+        ),
+        ("products/metta/scheduling.md", &page("Scheduling", "", "")),
+        ("products/alpha/index.md", &page("Alpha", "weight 2", "")),
+        ("products/beta/index.md", &page("Beta", "draft #true", "")),
+        ("products/gamma/index.md", &page("Gamma", "", "")),
+    ]);
+    site.build().unwrap();
+
+    // Weighted first, then by title; drafts and grandchildren are not listed.
+    assert_eq!(
+        site.output("products/index.html"),
+        "Products:[Metta /products/metta/ OS][Alpha /products/alpha/ ][Gamma /products/gamma/ ]"
+    );
+    assert!(!site.has_output("products/beta/index.html"));
+}
+
+#[test]
+fn templates_see_ancestors_parent_and_siblings() {
+    let layout = r#"{% for crumb in ancestors %}{{ crumb.title }}/{% endfor %}{{ page.title }} up={{ parent.title if parent else "-" }} next={% for other in siblings %}{{ other.title }},{% endfor %}"#;
+    let site = Site::new(&[
+        ("_layout.html", layout),
+        ("index.md", &page("Home", "", "")),
+        ("docs/index.md", &page("Docs", "", "")),
+        ("docs/install.md", &page("Install", "weight 1", "")),
+        ("docs/usage.md", &page("Usage", "weight 2", "")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(site.output("index.html"), "Home up=- next=");
+    assert_eq!(
+        site.output("docs/install/index.html"),
+        "Home/Docs/Install up=Docs next=Usage,"
+    );
+}
+
+#[test]
+fn slugs_change_urls_and_collisions_are_reported() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ page.url }}"),
+        ("index.md", &page("Home", "", "")),
+        ("about.md", &page("About", "slug \"about-me\"", "")),
+    ]);
+    site.build().unwrap();
+    assert_eq!(site.output("about-me/index.html"), "/about-me/");
+    assert!(!site.has_output("about/index.html"));
+
+    let colliding = Site::new(&[
+        ("_layout.html", ""),
+        ("index.md", &page("Home", "", "")),
+        ("about.md", &page("About", "slug \"team\"", "")),
+        ("team.md", &page("Team", "", "")),
+    ]);
+    let error = colliding.build().unwrap_err();
+    assert!(
+        error.contains("`team/index.html` is produced by both"),
+        "{error}"
+    );
+}

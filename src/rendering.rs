@@ -4,6 +4,7 @@ use {
     crate::{
         assets::{AssetFile, discover_assets, find_collisions},
         content::{ContentError, ContentErrors, ContentPage, load_content},
+        index::{PageId, SiteIndex},
         routing::{ContentRoute, route_output, route_url},
     },
     maudit::{content::render_markdown, route::PageContext},
@@ -26,9 +27,11 @@ const DEFAULT_LAYOUT: &str = "_layout.html";
 /// Loaded pages with their resolved layouts, ready to render.
 pub struct Site {
     content_root: PathBuf,
-    pages: Vec<ContentPage>,
-    /// Template name of each page's layout, by page index.
+    index: SiteIndex,
+    /// Template name of each page's layout, by page id.
     layouts: Vec<String>,
+    /// Each page's metadata as a template value, by page id.
+    summaries: Vec<Value>,
     templates: Environment<'static>,
     /// Content assets followed by static files.
     assets: Vec<AssetFile>,
@@ -36,8 +39,23 @@ pub struct Site {
 
 impl Site {
     /// Load content and assets, and check every layout and output path before anything is built.
-    pub fn load(content_root: &Path, static_dir: &Path) -> Result<Self, ContentErrors> {
-        let pages = load_content(content_root)?;
+    pub fn load(
+        content_root: &Path,
+        static_dir: &Path,
+        include_drafts: bool,
+    ) -> Result<Self, ContentErrors> {
+        let index =
+            SiteIndex::build(load_content(content_root)?, include_drafts).map_err(|errors| {
+                let in_content_root = |error| match error {
+                    ContentError::Page { path, message } => ContentError::Page {
+                        path: content_root.join(path),
+                        message,
+                    },
+                    other => other,
+                };
+                ContentErrors(errors.into_iter().map(in_content_root).collect())
+            })?;
+        let pages = index.pages();
         let content_assets = discover_assets(content_root, true);
         let static_assets = discover_assets(static_dir, false);
         let (assets, mut errors) = match (content_assets, static_assets) {
@@ -75,7 +93,7 @@ impl Site {
 
         let mut layouts = Vec::new();
         let mut checked_layouts = HashSet::new();
-        for page in &pages {
+        for page in pages {
             let layout = page.metadata.layout.as_deref();
             match resolve_layout(content_root, &page.source, layout) {
                 Ok(layout) => {
@@ -86,7 +104,7 @@ impl Site {
                     }
                     layouts.push(layout);
                 }
-                Err(message) => errors.push(ContentError::Layout {
+                Err(message) => errors.push(ContentError::Page {
                     path: content_root.join(&page.source),
                     message,
                 }),
@@ -96,10 +114,12 @@ impl Site {
         if !errors.is_empty() {
             return Err(ContentErrors(errors));
         }
+        let summaries = pages.iter().map(page_value).collect();
         Ok(Self {
             content_root: content_root.to_owned(),
-            pages,
+            index,
             layouts,
+            summaries,
             templates,
             assets,
         })
@@ -111,7 +131,8 @@ impl Site {
 
     pub fn into_route(self) -> ContentRoute {
         let route_paths = self
-            .pages
+            .index
+            .pages()
             .iter()
             .map(|page| page.route_path.clone())
             .collect();
@@ -122,18 +143,28 @@ impl Site {
 
     fn render_page(
         &self,
-        page_index: usize,
+        page_id: PageId,
         ctx: &mut PageContext,
     ) -> Result<String, Box<dyn Error>> {
-        let page = &self.pages[page_index];
+        let page = self.index.page(page_id);
         let source_path = self.content_root.join(&page.source);
         // Rendered here, with the page context, so Maudit can resolve relative images.
         let content = render_markdown(&page.markdown, None, Some(&source_path), Some(ctx));
 
-        let template = self.templates.get_template(&self.layouts[page_index])?;
+        let template = self.templates.get_template(&self.layouts[page_id])?;
+        let summaries = |page_ids: &[PageId]| {
+            let summaries = page_ids
+                .iter()
+                .map(|&page_id| self.summaries[page_id].clone());
+            summaries.collect::<Vec<_>>()
+        };
         let page_context = context! {
-            page => page_value(page),
+            page => self.summaries[page_id].clone(),
             content => Value::from_safe_string(content),
+            parent => self.index.parent(page_id).map(|parent| self.summaries[parent].clone()),
+            children => summaries(self.index.children(page_id)),
+            ancestors => summaries(&self.index.ancestors(page_id)),
+            siblings => summaries(&self.index.siblings(page_id)),
         };
         template.render(page_context).map_err(|error| {
             let message = format!("{}: {}", source_path.display(), template_error(&error));
@@ -217,7 +248,7 @@ fn template_error(error: &minijinja::Error) -> ContentError {
     ContentError::Template { message }
 }
 
-/// Metadata exposed to templates as `page`.
+/// A page's metadata as exposed to templates, as `page` and in page lists.
 fn page_value(page: &ContentPage) -> Value {
     let metadata = &page.metadata;
     let timestamp = |timestamp: Option<time::OffsetDateTime>| {
