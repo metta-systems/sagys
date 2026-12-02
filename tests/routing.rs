@@ -2,7 +2,7 @@
 
 use {
     maudit::{BuildOptions, BuildOutput, PrefetchOptions, PrefetchStrategy, coronate, routes},
-    sagys::routing::{ContentRoute, RoutedPage, route_path_for_source},
+    sagys::routing::{ContentRoute, route_path_for_source},
     std::{
         collections::BTreeSet,
         fs,
@@ -12,6 +12,11 @@ use {
     walkdir::WalkDir,
 };
 
+struct RoutedPage {
+    route_path: Option<String>,
+    html: String,
+}
+
 fn page(route_path: &str, html: &str) -> RoutedPage {
     RoutedPage {
         route_path: (!route_path.is_empty()).then(|| route_path.to_owned()),
@@ -20,7 +25,10 @@ fn page(route_path: &str, html: &str) -> RoutedPage {
 }
 
 fn build(site: &Path, pages: Vec<RoutedPage>, incremental: bool) -> BuildOutput {
-    let route = ContentRoute::new(pages);
+    let route_paths = pages.iter().map(|page| page.route_path.clone()).collect();
+    let route = ContentRoute::new(route_paths, move |page_index, _ctx| {
+        Ok(pages[page_index].html.clone())
+    });
     coronate(
         routes![route],
         maudit::content_sources![],

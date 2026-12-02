@@ -1,0 +1,327 @@
+//! Rendering pages through directory-local MiniJinja layouts.
+
+use {
+    crate::{
+        content::{ContentError, ContentErrors, ContentPage, load_content},
+        routing::{ContentRoute, route_url},
+    },
+    maudit::{content::render_markdown, route::PageContext},
+    minijinja::{
+        AutoEscape, Environment, Output, State, UndefinedBehavior, Value, context,
+        escape_formatter, path_loader,
+    },
+    std::{
+        collections::HashSet,
+        error::Error,
+        fmt::Write,
+        path::{Component, Path, PathBuf},
+    },
+    time::format_description::well_known::Rfc3339,
+};
+
+const DEFAULT_LAYOUT: &str = "_layout.html";
+
+/// Loaded pages with their resolved layouts, ready to render.
+pub struct Site {
+    content_root: PathBuf,
+    pages: Vec<ContentPage>,
+    /// Template name of each page's layout, by page index.
+    layouts: Vec<String>,
+    templates: Environment<'static>,
+}
+
+impl Site {
+    /// Load content and check every layout before anything is built.
+    pub fn load(content_root: &Path) -> Result<Self, ContentErrors> {
+        let pages = load_content(content_root)?;
+        let templates = template_environment(content_root);
+
+        let mut layouts = Vec::new();
+        let mut errors = Vec::new();
+        let mut checked_layouts = HashSet::new();
+        for page in &pages {
+            let layout = page.metadata.layout.as_deref();
+            match resolve_layout(content_root, &page.source, layout) {
+                Ok(layout) => {
+                    if checked_layouts.insert(layout.clone())
+                        && let Err(error) = templates.get_template(&layout)
+                    {
+                        errors.push(template_error(&error));
+                    }
+                    layouts.push(layout);
+                }
+                Err(message) => errors.push(ContentError::Layout {
+                    path: content_root.join(&page.source),
+                    message,
+                }),
+            }
+        }
+
+        if !errors.is_empty() {
+            return Err(ContentErrors(errors));
+        }
+        Ok(Self {
+            content_root: content_root.to_owned(),
+            pages,
+            layouts,
+            templates,
+        })
+    }
+
+    pub fn into_route(self) -> ContentRoute {
+        let route_paths = self
+            .pages
+            .iter()
+            .map(|page| page.route_path.clone())
+            .collect();
+        ContentRoute::new(route_paths, move |page_index, ctx| {
+            self.render_page(page_index, ctx)
+        })
+    }
+
+    fn render_page(
+        &self,
+        page_index: usize,
+        ctx: &mut PageContext,
+    ) -> Result<String, Box<dyn Error>> {
+        let page = &self.pages[page_index];
+        let source_path = self.content_root.join(&page.source);
+        // Rendered here, with the page context, so Maudit can resolve relative images.
+        let content = render_markdown(&page.markdown, None, Some(&source_path), Some(ctx));
+
+        let template = self.templates.get_template(&self.layouts[page_index])?;
+        let page_context = context! {
+            page => page_value(page),
+            content => Value::from_safe_string(content),
+        };
+        template.render(page_context).map_err(|error| {
+            let message = format!("{}: {}", source_path.display(), template_error(&error));
+            message.into()
+        })
+    }
+}
+
+fn template_environment(content_root: &Path) -> Environment<'static> {
+    let mut templates = Environment::new();
+    templates.set_loader(path_loader(content_root));
+    templates.set_undefined_behavior(UndefinedBehavior::Strict);
+    templates.set_formatter(format_value);
+    templates
+}
+
+/// Like MiniJinja's default, but `none` prints nothing and HTML escaping leaves `/` alone, so
+/// optional metadata and URLs print naturally.
+fn format_value(
+    output: &mut Output,
+    state: &mut State,
+    value: &Value,
+) -> Result<(), minijinja::Error> {
+    if value.is_none() {
+        return Ok(());
+    }
+    if !matches!(state.auto_escape(), AutoEscape::Html) || value.is_safe() {
+        return escape_formatter(output, state, value);
+    }
+    for character in value.to_string().chars() {
+        let written = match character {
+            '&' => output.write_str("&amp;"),
+            '<' => output.write_str("&lt;"),
+            '>' => output.write_str("&gt;"),
+            '"' => output.write_str("&quot;"),
+            '\'' => output.write_str("&#39;"),
+            _ => output.write_char(character),
+        };
+        written.map_err(minijinja::Error::from)?;
+    }
+    Ok(())
+}
+
+fn template_error(error: &minijinja::Error) -> ContentError {
+    let mut message = error.to_string();
+    let debug_info = error.display_debug_info().to_string();
+    if !debug_info.is_empty() {
+        message = format!("{message}\n{debug_info}");
+    }
+    ContentError::Template { message }
+}
+
+/// Metadata exposed to templates as `page`.
+fn page_value(page: &ContentPage) -> Value {
+    let metadata = &page.metadata;
+    let timestamp = |timestamp: Option<time::OffsetDateTime>| {
+        timestamp.map(|timestamp| timestamp.format(&Rfc3339).expect("valid timestamps format"))
+    };
+    context! {
+        title => metadata.title.clone(),
+        description => metadata.description.clone(),
+        date => timestamp(metadata.date),
+        updated => timestamp(metadata.updated),
+        weight => metadata.weight,
+        tags => metadata.tags.clone(),
+        draft => metadata.draft,
+        extra => Value::from_pairs(metadata.extra.clone()),
+        url => route_url(page.route_path.as_deref()),
+        source => page.source.to_string_lossy(),
+    }
+}
+
+/// The content-root-relative template name of a page's layout.
+///
+/// An explicit layout is relative to the page's directory, or to the content root when it starts
+/// with `/`. Otherwise the nearest `_layout.html` in the page's directory or an ancestor wins.
+pub fn resolve_layout(
+    content_root: &Path,
+    source: &Path,
+    explicit_layout: Option<&str>,
+) -> Result<String, String> {
+    let page_directory = source.parent().unwrap_or(Path::new(""));
+
+    let Some(explicit_layout) = explicit_layout else {
+        return page_directory
+            .ancestors()
+            .map(|directory| directory.join(DEFAULT_LAYOUT))
+            .find(|candidate| content_root.join(candidate).is_file())
+            .map(|layout| template_name(&layout))
+            .ok_or_else(|| {
+                format!("no `{DEFAULT_LAYOUT}` in the page's directory or any parent directory")
+            });
+    };
+
+    let (base, relative) = match explicit_layout.strip_prefix('/') {
+        Some(root_relative) => (Path::new(""), root_relative),
+        None => (page_directory, explicit_layout),
+    };
+    let layout = normalize(&base.join(relative))
+        .ok_or_else(|| format!("layout `{explicit_layout}` points outside the content root"))?;
+    let is_private = layout
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with('_'));
+    if !is_private {
+        return Err(format!(
+            "layout `{explicit_layout}` must have a file name starting with `_`, so it is never published"
+        ));
+    }
+    if !content_root.join(&layout).is_file() {
+        return Err(format!("layout `{explicit_layout}` does not exist"));
+    }
+    Ok(template_name(&layout))
+}
+
+/// Resolve `.` and `..` lexically; `None` if the path leaves its root.
+fn normalize(path: &Path) -> Option<PathBuf> {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(segment) => normalized.push(segment),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return None;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(normalized)
+}
+
+/// Template names always use `/`, whatever the platform.
+fn template_name(path: &Path) -> String {
+    let segments: Vec<_> = path
+        .iter()
+        .map(|segment| segment.to_string_lossy())
+        .collect();
+    segments.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, std::fs, tempfile::TempDir};
+
+    fn content(files: &[&str]) -> TempDir {
+        let root = TempDir::new().unwrap();
+        for path in files {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        root
+    }
+
+    fn resolve(
+        root: &TempDir,
+        source: &str,
+        explicit_layout: Option<&str>,
+    ) -> Result<String, String> {
+        resolve_layout(root.path(), Path::new(source), explicit_layout)
+    }
+
+    #[test]
+    fn nearest_default_layout_wins() {
+        let root = content(&["_layout.html", "products/metta/_layout.html"]);
+
+        assert_eq!(resolve(&root, "index.md", None).unwrap(), "_layout.html");
+        assert_eq!(
+            resolve(&root, "products/index.md", None).unwrap(),
+            "_layout.html"
+        );
+        assert_eq!(
+            resolve(&root, "products/metta/index.md", None).unwrap(),
+            "products/metta/_layout.html"
+        );
+        assert_eq!(
+            resolve(&root, "products/metta/architecture/scheduling.md", None).unwrap(),
+            "products/metta/_layout.html"
+        );
+    }
+
+    #[test]
+    fn explicit_layout_overrides_inheritance() {
+        let root = content(&[
+            "_layout.html",
+            "_wide.html",
+            "products/_catalog.html",
+            "products/metta/_landing.html",
+        ]);
+
+        let resolved = |source, layout| resolve(&root, source, Some(layout)).unwrap();
+        assert_eq!(
+            resolved("products/metta/index.md", "_landing.html"),
+            "products/metta/_landing.html"
+        );
+        assert_eq!(
+            resolved("products/metta/index.md", "../_catalog.html"),
+            "products/_catalog.html"
+        );
+        assert_eq!(
+            resolved("products/metta/index.md", "./_landing.html"),
+            "products/metta/_landing.html"
+        );
+        assert_eq!(
+            resolved("products/metta/index.md", "/_wide.html"),
+            "_wide.html"
+        );
+    }
+
+    #[test]
+    fn rejects_unusable_layouts() {
+        let root = content(&["_layout.html", "public.html", "products/_catalog.html"]);
+        let message = |source, layout| resolve(&root, source, Some(layout)).unwrap_err();
+
+        assert!(message("index.md", "_missing.html").contains("does not exist"));
+        assert!(message("products/index.md", "/_catalog.html").contains("does not exist"));
+        assert!(message("index.md", "../_layout.html").contains("outside the content root"));
+        assert!(message("index.md", "public.html").contains("starting with `_`"));
+    }
+
+    #[test]
+    fn missing_default_layout_is_an_error() {
+        let root = content(&["products/_layout.html"]);
+        assert!(
+            resolve(&root, "notes/rust.md", None)
+                .unwrap_err()
+                .contains("no `_layout.html`")
+        );
+    }
+}

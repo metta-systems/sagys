@@ -38,6 +38,10 @@ pub enum ContentError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("{}: {message}", path.display())]
+    Layout { path: PathBuf, message: String },
+    #[error("{message}")]
+    Template { message: String },
     #[error("cannot list content: {0}")]
     Walk(#[from] walkdir::Error),
     #[error("{}: path is not valid UTF-8", .0.display())]

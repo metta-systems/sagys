@@ -11,7 +11,7 @@ kdl = { version = "6", default-features = false, features = ["span"] }
 maudit = "0.12"
 minijinja = "3"
 thiserror = "2"
-time = { version = "0.3", features = ["parsing"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
 walkdir = "2"
 rss = "2"
 scraper = "0.29"

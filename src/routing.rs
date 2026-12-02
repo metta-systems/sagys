@@ -2,16 +2,15 @@
 
 use {
     maudit::route::prelude::*,
-    std::path::{Component, Path},
+    std::{
+        error::Error,
+        path::{Component, Path},
+    },
 };
 
-/// A page ready to be emitted at its route path.
-#[derive(Debug, Clone)]
-pub struct RoutedPage {
-    /// Site-relative path without surrounding slashes, `None` for the site root.
-    pub route_path: Option<String>,
-    pub html: String,
-}
+/// Renders the page at an index into HTML.
+pub type PageRenderer =
+    Box<dyn Fn(usize, &mut PageContext) -> Result<String, Box<dyn Error>> + Send + Sync>;
 
 #[derive(Params, Clone)]
 pub struct ContentParams {
@@ -19,26 +18,37 @@ pub struct ContentParams {
     pub path: Option<String>,
 }
 
-/// Owns all pages, so adding a page never requires adding a route.
+/// Serves every page, so adding a page never requires adding a route.
 #[route("/[path]")]
 pub struct ContentRoute {
-    pages: Vec<RoutedPage>,
+    /// Site-relative paths without surrounding slashes, `None` for the site root.
+    route_paths: Vec<Option<String>>,
+    render_page: PageRenderer,
 }
 
 impl ContentRoute {
-    pub fn new(pages: Vec<RoutedPage>) -> Self {
-        Self { pages }
+    pub fn new(
+        route_paths: Vec<Option<String>>,
+        render_page: impl Fn(usize, &mut PageContext) -> Result<String, Box<dyn Error>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            route_paths,
+            render_page: Box::new(render_page),
+        }
     }
 }
 
 impl Route<ContentParams, usize> for ContentRoute {
     fn pages(&self, _ctx: &mut DynamicRouteContext) -> Pages<ContentParams, usize> {
-        self.pages
+        self.route_paths
             .iter()
             .enumerate()
-            .map(|(page_index, page)| {
+            .map(|(page_index, route_path)| {
                 let params = ContentParams {
-                    path: page.route_path.clone(),
+                    path: route_path.clone(),
                 };
                 Page::new(params, page_index)
             })
@@ -47,7 +57,15 @@ impl Route<ContentParams, usize> for ContentRoute {
 
     fn render(&self, ctx: &mut PageContext) -> impl Into<RenderResult> {
         let page_index = *ctx.props_ref::<usize>();
-        self.pages[page_index].html.clone()
+        (self.render_page)(page_index, ctx)
+    }
+}
+
+/// The URL Maudit emits for a route path.
+pub fn route_url(route_path: Option<&str>) -> String {
+    match route_path {
+        Some(path) => format!("/{path}/"),
+        None => "/".to_owned(),
     }
 }
 
