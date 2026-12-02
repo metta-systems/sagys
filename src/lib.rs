@@ -72,7 +72,8 @@ pub fn build_site_with_drafts(
     let site = rendering::Site::load(config, &content_root, &options.static_dir, include_drafts)?;
     let assets = site.assets().to_vec();
     let redirects = site.redirects().to_vec();
-    let generated_files = site.generated_files().to_vec();
+    let mut generated_files = site.generated_files().to_vec();
+    generated_files.extend(site.render_template_pages());
     let sources = site.output_sources();
     let render_errors = site.render_errors();
     let staging = publish::staging_dir(&options.cache_dir);

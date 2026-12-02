@@ -82,8 +82,10 @@ pub struct Site {
     assets: Vec<AssetFile>,
     /// Redirect pages for every page's aliases.
     redirects: Vec<Redirect>,
-    /// RSS and Atom feeds of collections, and the sitemap.
+    /// RSS and Atom feeds of collections, the sitemap, and rendered `.shtml` pages.
     generated_files: Vec<GeneratedFile>,
+    /// The output and source file of each `.shtml` page.
+    template_pages: Vec<(String, PathBuf)>,
     /// Each page's Markdown as HTML, by page id.
     rendered_markdown: Vec<RenderedMarkdown>,
     /// Errors of the render pass, collected so that one failing page does not hide the others.
@@ -228,6 +230,18 @@ impl Site {
             }
         };
 
+        // `.shtml` files are templates published as `.html` pages, such as `404.shtml`.
+        let (template_assets, assets): (Vec<_>, Vec<_>) = assets
+            .into_iter()
+            .partition(|asset| asset.output.ends_with(TEMPLATE_PAGE_EXTENSION));
+        let template_pages: Vec<_> = template_assets
+            .into_iter()
+            .map(|asset| {
+                let stem = &asset.output[..asset.output.len() - TEMPLATE_PAGE_EXTENSION.len()];
+                (format!("{stem}.html"), asset.source)
+            })
+            .collect();
+
         let page_outputs: Vec<_> = targets
             .iter()
             .map(|&target| {
@@ -364,6 +378,11 @@ impl Site {
                 generated_files
                     .iter()
                     .map(|generated| (generated.output.as_str(), config_path.as_path())),
+            )
+            .chain(
+                template_pages
+                    .iter()
+                    .map(|(output, source)| (output.as_str(), source.as_path())),
             );
         errors.extend(find_collisions(outputs));
 
@@ -385,6 +404,7 @@ impl Site {
                         .iter()
                         .map(|generated| generated.output.clone()),
                 )
+                .chain(template_pages.iter().map(|(output, _)| output.clone()))
                 .collect(),
             base_path: base_path.clone(),
         });
@@ -525,6 +545,7 @@ impl Site {
             }
         }
 
+        let site = site_value(&config);
         if !errors.is_empty() {
             return Err(ContentErrors(errors));
         }
@@ -540,8 +561,9 @@ impl Site {
             term_values,
             layouts,
             summaries,
-            site: site_value(&config),
+            site,
             templates,
+            template_pages,
             assets,
             redirects,
             generated_files,
@@ -583,7 +605,12 @@ impl Site {
             .redirects
             .iter()
             .map(|redirect| (redirect.output.clone(), redirect.source.clone()));
-        pages.chain(redirects).chain(html_assets).collect()
+        let template_pages = self.template_pages.iter().cloned();
+        pages
+            .chain(redirects)
+            .chain(html_assets)
+            .chain(template_pages)
+            .collect()
     }
 
     fn plan(&self) -> TargetPlan<'_> {
@@ -592,6 +619,48 @@ impl Site {
             paginations: &self.paginations,
             taxonomies: &self.taxonomies,
         }
+    }
+
+    /// Render every `.shtml` page into a file to publish. Failures go to [`Site::render_errors`],
+    /// so they are reported together with those of the other pages.
+    pub fn render_template_pages(&self) -> Vec<GeneratedFile> {
+        let mut files = Vec::new();
+        for (output, source) in &self.template_pages {
+            let name = source
+                .strip_prefix(&self.content_root)
+                .expect("template pages are below the content root");
+            let url = format!("{}/{output}", self.base_path);
+            let page_context = context! {
+                site => self.site.clone(),
+                page => generated_page_value(Value::from(()), Value::from(url), &self.taxonomy_names),
+                paginator => Value::from(()),
+                content => Value::from_safe_string(String::new()),
+                code_languages => Vec::<Value>::new(),
+                parent => Value::from(()),
+                children => Vec::<Value>::new(),
+                ancestors => Vec::<Value>::new(),
+                siblings => Vec::<Value>::new(),
+                taxonomy => Value::from(()),
+                term => Value::from(()),
+                previous => Value::from(()),
+                next => Value::from(()),
+            };
+            let rendered = self
+                .templates
+                .get_template(&slash_separated(name))
+                .and_then(|template| template.render(page_context));
+            match rendered {
+                Ok(contents) => files.push(GeneratedFile {
+                    output: output.clone(),
+                    contents,
+                }),
+                Err(error) => {
+                    let source = source.display().to_string();
+                    self.render_errors.push(source, RenderFailure::from(error));
+                }
+            }
+        }
+        files
     }
 
     /// Where the route built by [`Site::into_route`] collects its render errors; check it after
@@ -772,6 +841,9 @@ impl Site {
     }
 }
 
+/// Files with this extension in `content/` are templates published as `.html` pages.
+const TEMPLATE_PAGE_EXTENSION: &str = ".shtml";
+
 /// What the template helpers look up, built once per site.
 struct TemplateLookups {
     /// Page URLs and asset paths, shared with Markdown link rewriting.
@@ -918,6 +990,13 @@ fn template_environment(
     templates.set_loader(path_loader(content_root));
     templates.set_undefined_behavior(UndefinedBehavior::Strict);
     templates.set_formatter(format_value);
+    templates.set_auto_escape_callback(|name| {
+        if name.ends_with(TEMPLATE_PAGE_EXTENSION) {
+            AutoEscape::Html
+        } else {
+            minijinja::default_auto_escape_callback(name)
+        }
+    });
 
     let asset_lookups = Arc::clone(&lookups);
     templates.add_function("asset", move |state: &State, path: &str| {

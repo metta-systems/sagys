@@ -293,19 +293,22 @@ fn respond(request: Request, output_dir: &Path, status: &SharedStatus) {
                     .with_header(header("Content-Type", content_type))
                     .with_header(no_store)
             }
-            Err(_) => not_found(),
+            Err(_) => not_found(output_dir),
         },
         Resolution::Redirect(location) => Response::from_data(Vec::new())
             .with_status_code(302)
             .with_header(header("Location", &location)),
-        Resolution::NotFound => not_found(),
+        Resolution::NotFound => not_found(output_dir),
     };
     let _ = request.respond(response);
 }
 
-fn not_found() -> Response<std::io::Cursor<Vec<u8>>> {
-    let body =
-        with_live_reload(b"<!doctype html><title>Not found</title><h1>Not found</h1>".to_vec());
+/// The site's own `404.html`, as static hosts serve it, or a plain page when it has none.
+fn not_found(output_dir: &Path) -> Response<std::io::Cursor<Vec<u8>>> {
+    let page = fs::read(output_dir.join("404.html")).unwrap_or_else(|_| {
+        b"<!doctype html><title>Not found</title><h1>Not found</h1>".to_vec()
+    });
+    let body = with_live_reload(page);
     Response::from_data(body).with_status_code(404).with_header(
         Header::from_bytes("Content-Type", "text/html; charset=utf-8").expect("valid header"),
     )
@@ -392,6 +395,25 @@ mod tests {
         fs::write(output.path().join("docs/Café/index.html"), "café").unwrap();
         fs::write(output.path().join("style.css"), "css").unwrap();
         output
+    }
+
+    fn body(response: Response<std::io::Cursor<Vec<u8>>>) -> String {
+        String::from_utf8(response.into_reader().into_inner()).unwrap()
+    }
+
+    #[test]
+    fn not_found_serves_the_sites_own_404_page() {
+        let output = output();
+        let plain = not_found(output.path());
+        assert_eq!(plain.status_code().0, 404);
+        assert!(body(plain).contains("<h1>Not found</h1>"));
+
+        fs::write(output.path().join("404.html"), "<body>lost</body>").unwrap();
+        let own = not_found(output.path());
+        assert_eq!(own.status_code().0, 404);
+        let own = body(own);
+        assert!(own.starts_with("<body>lost"), "{own}");
+        assert!(own.contains(STATUS_PATH), "live reload is injected: {own}");
     }
 
     #[test]
