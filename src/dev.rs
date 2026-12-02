@@ -7,6 +7,7 @@
 
 use {
     crate::{build_site_with_drafts, config, default_build_options},
+    chrono::Local,
     notify::{EventKind, RecursiveMode, Watcher},
     percent_encoding::percent_decode_str,
     std::{
@@ -167,7 +168,10 @@ impl Builder {
             }
             Err(error) => {
                 let message = error.to_string();
-                eprintln!("Build failed:\n{message}");
+                let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                eprintln!(
+                    "========================================================================================\n========================================================================================\nBuild failed @ {timestamp}:\n========================================================================================\n{message}"
+                );
                 status.error = Some(message);
             }
         }

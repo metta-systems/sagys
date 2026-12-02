@@ -4,7 +4,10 @@ use {
     crate::{
         aliases::{Redirect, alias_output},
         assets::{AssetFile, compile_sass, discover_assets, find_collisions},
-        collections::{Pagination, collection_members, paginated_route_path, paginations},
+        collections::{
+            Pagination, collection_members, collection_neighbours, paginated_route_path,
+            paginations,
+        },
         config::SiteConfig,
         content::{ContentError, ContentErrors, ContentPage, load_content},
         feeds::{
@@ -70,6 +73,8 @@ pub struct Site {
     layouts: Vec<String>,
     /// Each page's metadata as a template value, by page id.
     summaries: Vec<Value>,
+    /// Each page's earlier and later neighbour in its collection, by page id.
+    neighbours: Vec<(Option<PageId>, Option<PageId>)>,
     /// Site configuration as a template value.
     site: Value,
     templates: Environment<'static>,
@@ -181,6 +186,7 @@ impl Site {
             .map_err(in_content_root)?;
         let collections = collection_members(&index, &config).map_err(in_content_root)?;
         let paginations = paginations(&index, &config, &collections);
+        let neighbours = collection_neighbours(&index, &config, &collections);
         let taxonomies = build_taxonomies(&config, &index).map_err(in_content_root)?;
         let pages = index.pages();
         let mut targets: Vec<_> = (0..pages.len()).map(RenderTarget::Page).collect();
@@ -446,6 +452,16 @@ impl Site {
                 .zip(&summaries)
                 .map(|(page, summary)| (slash_separated(&page.source), summary.clone()))
                 .collect(),
+            children_by_source: pages
+                .iter()
+                .enumerate()
+                .map(|(page_id, page)| {
+                    let children = index.children(page_id).iter();
+                    let children = children.map(|&child| summaries[child].clone());
+                    let children = Value::from(children.collect::<Vec<_>>());
+                    (slash_separated(&page.source), children)
+                })
+                .collect(),
             collections: collections
                 .iter()
                 .map(|(name, members)| {
@@ -531,6 +547,7 @@ impl Site {
             generated_files,
             rendered_markdown,
             render_errors: RenderErrors::default(),
+            neighbours,
         })
     }
 
@@ -657,6 +674,8 @@ impl Site {
             paginator => Value::from(()),
             content => Value::from_safe_string(String::new()),
             code_languages => Vec::<Value>::new(),
+            previous => Value::from(()),
+            next => Value::from(()),
             parent => Value::from(()),
             children => Vec::<Value>::new(),
             ancestors => Vec::<Value>::new(),
@@ -730,6 +749,9 @@ impl Site {
                 &self.rendered_markdown[page_id],
             )
         };
+        let (previous, next) = self.neighbours[page_id];
+        let neighbour =
+            |page_id: Option<PageId>| page_id.map(|page_id| self.summaries[page_id].clone());
         let page_context = context! {
             site => self.site.clone(),
             page => page_summary,
@@ -743,6 +765,8 @@ impl Site {
             // Every page sees the same variables, so shared layouts can test them.
             taxonomy => Value::from(()),
             term => Value::from(()),
+            previous => neighbour(previous),
+            next => neighbour(next),
         };
         Ok(template.render(page_context)?)
     }
@@ -754,6 +778,8 @@ struct TemplateLookups {
     targets: Arc<LinkTargets>,
     /// Summary of each published page, by `/`-separated source path.
     summaries_by_source: HashMap<String, Value>,
+    /// Summaries of the children of each published page, in page order, by source path.
+    children_by_source: HashMap<String, Value>,
     /// Member summaries of each collection, in collection order.
     collections: HashMap<String, Value>,
     /// Each taxonomy as a template value, by name.
@@ -917,6 +943,26 @@ fn template_environment(
         Ok::<_, minijinja::Error>(page_lookups.summaries_by_source[&source].clone())
     });
 
+    let children_lookups = Arc::clone(&lookups);
+    // Takes a path, as `url()` does, or a page summary such as an entry of `children`.
+    templates.add_function("children_of", move |state: &State, page: &Value| {
+        let path = match page.as_str() {
+            Some(path) => path.to_owned(),
+            None => match page.get_attr("source")?.as_str() {
+                Some(source) => format!("/{source}"),
+                None => {
+                    let problem = format!("`children_of` needs a path or a page, got {page}");
+                    return Err(minijinja::Error::new(ErrorKind::InvalidOperation, problem));
+                }
+            },
+        };
+        let source = find_page(&children_lookups, state.name(), &path)?;
+        Ok(children_lookups.children_by_source[&source].clone())
+    });
+
+    templates.add_filter("date", format_date);
+    templates.add_filter("slugify", |text: &str| slug::slugify(text));
+
     let taxonomy_lookups = Arc::clone(&lookups);
     templates.add_function("taxonomy_by_name", move |name: &str| {
         taxonomy_lookups
@@ -1072,6 +1118,41 @@ impl From<minijinja::Error> for RenderFailure {
     }
 }
 
+/// Minutes to read `word_count` words at 200 words a minute, rounded up, as Zola computes it.
+fn reading_time(word_count: usize) -> usize {
+    word_count.div_ceil(200)
+}
+
+/// The `date` filter: an RFC 3339 timestamp, or a `YYYY-MM-DD` date, formatted with a strftime
+/// pattern such as `"%b %d, %Y"`.
+fn format_date(value: &Value, format: &str) -> Result<String, minijinja::Error> {
+    let invalid = |problem: String| minijinja::Error::new(ErrorKind::InvalidOperation, problem);
+    let text = value.as_str().ok_or_else(|| {
+        invalid(format!(
+            "the `date` filter needs a date, got {}",
+            value.kind()
+        ))
+    })?;
+    let items: Vec<_> = chrono::format::StrftimeItems::new(format).collect();
+    if items.contains(&chrono::format::Item::Error) {
+        return Err(invalid(format!("`{format}` is not a valid `date` format")));
+    }
+    let formatted = if let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(text) {
+        timestamp.format_with_items(items.iter()).to_string()
+    } else if let Ok(date) = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        let formatted = date.format_with_items(items.iter());
+        let mut output = String::new();
+        std::fmt::Write::write_fmt(&mut output, format_args!("{formatted}"))
+            .map_err(|_| invalid(format!("`{format}` needs a time, but `{text}` is a date")))?;
+        output
+    } else {
+        return Err(invalid(format!(
+            "the `date` filter cannot read `{text}` as a date"
+        )));
+    };
+    Ok(formatted)
+}
+
 /// Site configuration as exposed to templates as `site`.
 fn site_value(config: &SiteConfig) -> Value {
     let base_path = config.base_path();
@@ -1113,6 +1194,8 @@ fn generated_page_value(title: Value, url: Value, taxonomy_names: &[String]) -> 
         ("draft", Value::from(false)),
         ("extra", Value::from_pairs(Vec::<(String, Value)>::new())),
         ("summary", Value::from(())),
+        ("word_count", Value::from(0)),
+        ("reading_time", Value::from(0)),
         ("toc", Value::from(Vec::<Value>::new())),
         ("url", url),
         ("source", Value::from(())),
@@ -1142,6 +1225,11 @@ fn page_value(
         ("draft", Value::from(metadata.draft)),
         ("extra", Value::from_pairs(metadata.extra.clone())),
         ("summary", summary_value(rendered.summary.as_deref(), url)),
+        ("word_count", Value::from(rendered.word_count)),
+        (
+            "reading_time",
+            Value::from(reading_time(rendered.word_count)),
+        ),
         ("toc", toc_value(&rendered.toc, url)),
         ("url", Value::from(url)),
         (

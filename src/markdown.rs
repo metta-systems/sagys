@@ -114,6 +114,8 @@ pub struct RenderedMarkdown {
     /// The languages of the page's code blocks, so layouts can load scripts such as `mermaid.js`
     /// only where needed.
     pub code_languages: BTreeSet<String>,
+    /// Words of text and code, as Zola counts them for `word_count` and `reading_time`.
+    pub word_count: usize,
 }
 
 /// Highlights code blocks with one theme, emitting CSS classes instead of inline styles.
@@ -197,6 +199,13 @@ pub fn render_markdown(
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_HEADING_ATTRIBUTES;
     let events: Vec<Event> = Parser::new_ext(markdown, options).collect();
+    let word_count = events
+        .iter()
+        .map(|event| match event {
+            Event::Text(text) | Event::Code(text) => text.split_whitespace().count(),
+            _ => 0,
+        })
+        .sum();
 
     let mut problems = Vec::new();
     let rewrite = |url: &CowStr, problems: &mut Vec<String>| -> CowStr<'static> {
@@ -340,6 +349,7 @@ pub fn render_markdown(
         html: html_output,
         summary,
         code_languages,
+        word_count,
     })
 }
 
@@ -423,6 +433,14 @@ mod tests {
 
     fn render(markdown: &str) -> String {
         render_with(markdown, &CodeBlockRenderers::default()).html
+    }
+
+    #[test]
+    fn words_of_text_and_code_are_counted() {
+        let markdown = "# Title here\n\nSome *emphasised* `code` text.\n\n```\nlet x = 1;\n```\n\n<div>raw html</div>\n";
+        let rendered = render_with(markdown, &CodeBlockRenderers::default());
+        // 2 heading + 4 paragraph + 4 code block words; raw HTML is not text.
+        assert_eq!(rendered.word_count, 10);
     }
 
     #[test]

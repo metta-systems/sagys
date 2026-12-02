@@ -50,6 +50,36 @@ pub fn collection_members(
     }
 }
 
+/// Each page's chronological neighbours in its collection, by page id: the next earlier and the
+/// next later member, whichever way the collection sorts. A page in nested collections takes
+/// its neighbours from the innermost one; pages outside collections have none.
+pub fn collection_neighbours(
+    index: &SiteIndex,
+    config: &SiteConfig,
+    collections: &BTreeMap<String, Vec<PageId>>,
+) -> Vec<(Option<PageId>, Option<PageId>)> {
+    let page_count = index.pages().len();
+    let mut neighbours = vec![(None, None); page_count];
+    let mut chosen_depth: Vec<Option<usize>> = vec![None; page_count];
+    for collection in &config.collections {
+        let members = &collections[&collection.name];
+        let depth = collection.path.split('/').count();
+        for (position, &page_id) in members.iter().enumerate() {
+            if chosen_depth[page_id].is_some_and(|chosen| chosen >= depth) {
+                continue;
+            }
+            chosen_depth[page_id] = Some(depth);
+            let before = position.checked_sub(1).map(|before| members[before]);
+            let after = members.get(position + 1).copied();
+            neighbours[page_id] = match collection.sort {
+                CollectionSort::DateDescending => (after, before),
+                CollectionSort::DateAscending => (before, after),
+            };
+        }
+    }
+    neighbours
+}
+
 /// By date in the configured direction; pages with the same date by URL.
 fn sort_members(index: &SiteIndex, collection: &CollectionConfig, members: &mut [PageId]) {
     members.sort_by(|&first, &second| {

@@ -252,3 +252,170 @@ fn any_page_can_show_part_of_a_collection() {
 
     assert_eq!(site.output("index.html"), "C B | 3");
 }
+
+#[test]
+fn date_filter_formats_with_strftime() {
+    let site = Site::new(&[
+        (
+            "_layout.html",
+            r#"{{ page.date | date("%b %d, %Y") }}|{{ page.date | date("%-d. %B %Y") }}|{{ "2024-03-05" | date("%Y/%m/%d") }}"#,
+        ),
+        ("index.md", &dated("Home", "2024-11-08")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(
+        site.output("index.html"),
+        "Nov 08, 2024|8. November 2024|2024/03/05"
+    );
+}
+
+#[test]
+fn date_filter_rejects_bad_input() {
+    for (template, problem) in [
+        (
+            r#"{{ none | date("%Y") }}"#,
+            "the `date` filter needs a date",
+        ),
+        (
+            r#"{{ "soon" | date("%Y") }}"#,
+            "cannot read `soon` as a date",
+        ),
+        (
+            r#"{{ page.date | date("%Q") }}"#,
+            "`%Q` is not a valid `date` format",
+        ),
+    ] {
+        let site = Site::new(&[
+            ("_layout.html", template),
+            ("index.md", &dated("Home", "2024-11-08")),
+        ]);
+        let error = site.build().unwrap_err();
+        assert!(error.contains(problem), "{template}: {error}");
+    }
+}
+
+#[test]
+fn slugify_matches_heading_ids() {
+    let site = Site::new(&[
+        (
+            "_layout.html",
+            r#"{{ "Ünïcode & Friends: Part 2" | slugify }}={{ page.toc[0].id }}"#,
+        ),
+        (
+            "index.md",
+            &page("Home", "", "## Ünïcode & Friends: Part 2\n"),
+        ),
+    ]);
+    site.build().unwrap();
+
+    let output = site.output("index.html");
+    let (filtered, heading_id) = output.split_once('=').unwrap();
+    assert_eq!(filtered, heading_id);
+    assert_eq!(filtered, "unicode-friends-part-2");
+}
+
+#[test]
+fn pages_have_word_count_and_reading_time() {
+    let words = "word ".repeat(401);
+    let site = Site::new(&[
+        (
+            "_layout.html",
+            "{{ page.word_count }} {{ page.reading_time }}",
+        ),
+        ("index.md", &page("Home", "", &words)),
+        ("empty.md", &page("Empty", "", "")),
+    ]);
+    site.build().unwrap();
+
+    // 401 words at 200 a minute round up to 3 minutes.
+    assert_eq!(site.output("index.html"), "401 3");
+    assert_eq!(site.output("empty/index.html"), "0 0");
+}
+
+#[test]
+fn previous_and_next_are_chronological_neighbours_in_the_collection() {
+    let site = Site::new(&[
+        ("site.kdl", BLOG_CONFIG),
+        (
+            "_layout.html",
+            "{% if previous %}{{ previous.title }}{% else %}-{% endif %} < {{ page.title }} > {% if next %}{{ next.title }}{% else %}-{% endif %}",
+        ),
+        ("index.md", &page("Home", "", "")),
+        ("blog/index.md", &page("Blog", "", "")),
+        ("blog/old.md", &dated("Old", "2024-01-01")),
+        ("blog/middle.md", &dated("Middle", "2024-02-01")),
+        ("blog/new.md", &dated("New", "2024-03-01")),
+        // The changelog sorts oldest first; its neighbours are chronological all the same.
+        ("products/metta/changes/one.md", &dated("One", "2023-01-01")),
+        ("products/metta/changes/two.md", &dated("Two", "2023-02-01")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(site.output("blog/old/index.html"), "- < Old > Middle");
+    assert_eq!(site.output("blog/middle/index.html"), "Old < Middle > New");
+    assert_eq!(site.output("blog/new/index.html"), "Middle < New > -");
+    assert_eq!(
+        site.output("products/metta/changes/one/index.html"),
+        "- < One > Two"
+    );
+    assert_eq!(
+        site.output("products/metta/changes/two/index.html"),
+        "One < Two > -"
+    );
+    // Collection index pages and other pages have no neighbours.
+    assert_eq!(site.output("blog/index.html"), "- < Blog > -");
+    assert_eq!(site.output("index.html"), "- < Home > -");
+}
+
+#[test]
+fn nested_collections_give_neighbours_from_the_innermost() {
+    let config = r#"site { title "Site"; }
+collection "everything" { path "notes"; }
+collection "drafts" { path "notes/drafts"; }"#;
+    let site = Site::new(&[
+        ("site.kdl", config),
+        (
+            "_layout.html",
+            "{% if previous %}{{ previous.title }}{% else %}-{% endif %} < {{ page.title }} > {% if next %}{{ next.title }}{% else %}-{% endif %}",
+        ),
+        ("index.md", &page("Home", "", "")),
+        ("notes/a.md", &dated("A", "2024-01-01")),
+        ("notes/drafts/b.md", &dated("B", "2024-02-01")),
+        ("notes/c.md", &dated("C", "2024-03-01")),
+        ("notes/drafts/d.md", &dated("D", "2024-04-01")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(site.output("notes/a/index.html"), "- < A > B");
+    assert_eq!(site.output("notes/drafts/b/index.html"), "- < B > D");
+    assert_eq!(site.output("notes/c/index.html"), "B < C > D");
+}
+
+#[test]
+fn children_of_lists_the_pages_below_any_page() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ content }}"),
+        (
+            "products/_layout.html",
+            r#"{% for product in children_of("/products/") %}{{ product.title }}:{% for doc in children_of(product) %} {{ doc.title }}{% endfor %};{% endfor %}"#,
+        ),
+        ("index.md", &page("Home", "", "")),
+        ("products/index.md", &page("Products", "", "")),
+        ("products/metta/index.md", &page("Metta", "weight 1", "")),
+        ("products/metta/boot.md", &page("Boot", "", "")),
+        ("products/metta/kernel.md", &page("Kernel", "", "")),
+        ("products/vesper/index.md", &page("Vesper", "weight 2", "")),
+        (
+            "products/vesper/_layout.html",
+            r#"{% for doc in children_of("../metta/index.md") %}{{ doc.title }} {% endfor %}"#,
+        ),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(
+        site.output("products/index.html"),
+        "Metta: Boot Kernel;Vesper:;"
+    );
+    assert_eq!(site.output("products/vesper/index.html"), "Boot Kernel ");
+}

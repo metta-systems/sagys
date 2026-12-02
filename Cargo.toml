@@ -24,6 +24,7 @@ slug = "0.1"
 notify = "9"
 tiny_http = "0.12"
 percent-encoding = "2"
+chrono = "0.4.45"
 
 [dev-dependencies]
 tempfile = "3"
