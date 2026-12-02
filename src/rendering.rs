@@ -12,6 +12,7 @@ use {
         links::{LinkTargets, normalize},
         markdown::{CodeBlockRenderers, Highlighter, MermaidRenderer, render_markdown},
         routing::{ContentRoute, route_output, route_url},
+        search::{SearchDocument, plain_text, search_index},
         sitemap::{SitemapEntry, sitemap},
         taxonomies::{Taxonomy, build_taxonomies},
     },
@@ -226,6 +227,26 @@ impl Site {
             generated_files.push(GeneratedFile {
                 output: stylesheet.clone(),
                 contents: highlighter.stylesheet(),
+            });
+        }
+        if let Some(search) = &config.search {
+            let documents: Vec<_> = pages
+                .iter()
+                .filter(|page| {
+                    !search
+                        .exclude
+                        .iter()
+                        .any(|excluded| page.source.starts_with(excluded))
+                })
+                .map(|page| SearchDocument {
+                    url: page_url(page),
+                    title: page.metadata.title.clone(),
+                    body: plain_text(&page.markdown),
+                })
+                .collect();
+            generated_files.push(GeneratedFile {
+                output: search.output.clone(),
+                contents: search_index(&documents, &search.output),
             });
         }
         let mut code_blocks = CodeBlockRenderers::default();

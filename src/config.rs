@@ -5,7 +5,8 @@ use {
         assets::is_public,
         content::ContentError,
         kdl_fields::{
-            SourceError, integer, line_and_column, node_error, string, syntax_error, value_map,
+            SourceError, integer, line_and_column, node_error, string, strings, syntax_error,
+            value_map,
         },
         validation::percent_decode,
     },
@@ -37,6 +38,17 @@ pub struct SiteConfig {
     pub highlight: Option<HighlightConfig>,
     /// Render ```` ```mermaid ```` blocks for `mermaid.js` instead of as code.
     pub mermaid: bool,
+    /// A client-side search index; none without a `search` section.
+    pub search: Option<SearchConfig>,
+}
+
+/// A search index of published pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchConfig {
+    /// Output-relative path: a `.json` file gets plain JSON, anything else a script.
+    pub output: String,
+    /// Content-relative files or directories left out of the index.
+    pub exclude: Vec<String>,
 }
 
 /// Class-based code highlighting with one theme.
@@ -138,6 +150,12 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
                 }
                 config.collections.push(collection);
             }
+            "search" => {
+                if config.search.is_some() {
+                    return Err(node_error(node, "is specified more than once"));
+                }
+                config.search = Some(parse_search(node)?);
+            }
             "mermaid" => {
                 if config.mermaid {
                     return Err(node_error(node, "is specified more than once"));
@@ -164,7 +182,7 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
             _ => {
                 return Err(node_error(
                     node,
-                    "is not a known section; expected `site`, `collection`, `taxonomy`, `highlight` or `mermaid`",
+                    "is not a known section; expected `site`, `collection`, `taxonomy`, `highlight`, `mermaid` or `search`",
                 ));
             }
         }
@@ -253,6 +271,46 @@ fn parse_collection(node: &KdlNode) -> Result<(CollectionConfig, Option<usize>),
         atom,
     };
     Ok((collection, feed_offset))
+}
+
+fn parse_search(node: &KdlNode) -> Result<SearchConfig, SourceError> {
+    if !node.entries().is_empty() {
+        return Err(node_error(
+            node,
+            "takes its settings as child nodes, as in `search { … }`",
+        ));
+    }
+    let mut output = None;
+    let mut exclude = Vec::new();
+    for field in section_fields(node)? {
+        match field.name().value() {
+            "output" => output = Some(relative_path(field, true)?),
+            "exclude" => {
+                exclude = strings(field)?;
+                let is_valid = |path: &String| {
+                    !path.is_empty()
+                        && Path::new(path.trim_end_matches('/'))
+                            .components()
+                            .all(|component| matches!(component, std::path::Component::Normal(_)))
+                };
+                if !exclude.iter().all(is_valid) {
+                    return Err(node_error(
+                        field,
+                        "must list content-relative paths without `..`",
+                    ));
+                }
+                exclude = exclude
+                    .iter()
+                    .map(|path| path.trim_end_matches('/').to_owned())
+                    .collect();
+            }
+            _ => return Err(node_error(field, "is not a known search field")),
+        }
+    }
+    Ok(SearchConfig {
+        output: output.unwrap_or_else(|| "search_index.en.js".to_owned()),
+        exclude,
+    })
 }
 
 fn parse_highlight(node: &KdlNode) -> Result<HighlightConfig, SourceError> {
@@ -524,6 +582,33 @@ collection "notes" {
         assert!(
             message("taxonomy \"tags\" { path \"../x\"; }").contains("relative directory path")
         );
+    }
+
+    #[test]
+    fn parses_search() {
+        let config = |text: &str| parse_config(&format!("site {{ title \"a\"; }}\n{text}"));
+        assert_eq!(
+            config("search").unwrap().search,
+            Some(SearchConfig {
+                output: "search_index.en.js".to_owned(),
+                exclude: Vec::new()
+            })
+        );
+        assert_eq!(
+            config("search { output \"search.json\"; exclude \"drafts/\" \"misc/resume.md\"; }")
+                .unwrap()
+                .search,
+            Some(SearchConfig {
+                output: "search.json".to_owned(),
+                exclude: vec!["drafts".to_owned(), "misc/resume.md".to_owned()],
+            })
+        );
+        assert_eq!(config("").unwrap().search, None);
+        let message = |text: &str| config(text).unwrap_err().message;
+        assert!(message("search { exclude \"../x\"; }").contains("without `..`"));
+        assert!(message("search { output \"/index.js\"; }").contains("relative file path"));
+        assert!(message("search { colour 1; }").contains("not a known search field"));
+        assert!(message("search \"x\"").contains("child nodes"));
     }
 
     #[test]

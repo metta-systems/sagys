@@ -8,6 +8,7 @@ license = "BlueOak-1.0.0"
 
 [dependencies]
 grass = { version = "0.13", default-features = false, features = ["random"] }
+elasticlunr-rs = "3"
 giallo = { version = "0.6", features = ["dump"] }
 kdl = { version = "6", default-features = false, features = ["span"] }
 maudit = "0.12"

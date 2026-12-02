@@ -12,6 +12,7 @@ pub mod metadata;
 pub mod publish;
 pub mod rendering;
 pub mod routing;
+pub mod search;
 pub mod sitemap;
 pub mod taxonomies;
 pub mod validation;
