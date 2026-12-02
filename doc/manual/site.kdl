@@ -1,0 +1,13 @@
+// The sagys documentation, itself a sagys site. Build it with `sagys` from this directory.
+
+site {
+    title "sagys"
+    description "A static site generator where the file system is the site."
+}
+
+highlight {
+    theme "github-light"
+    stylesheet "highlight.css"
+}
+
+mermaid

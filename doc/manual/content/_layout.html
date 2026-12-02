@@ -1,0 +1,88 @@
+{#- One layout for the whole documentation. The sidebar lists Markdown sources, so a renamed or
+    removed page fails the build instead of leaving a dead link. -#}
+{%- set toc = [
+  ["/index.md", []],
+  ["/features.md", []],
+  ["/coming-from-zola.md", []],
+  ["/getting-started/index.md", [
+    "/getting-started/installation.md",
+    "/getting-started/quick-start.md",
+    "/getting-started/directory-structure.md",
+  ]],
+  ["/content/index.md", [
+    "/content/pages.md",
+    "/content/frontmatter.md",
+    "/content/markdown.md",
+    "/content/links.md",
+    "/content/assets.md",
+    "/content/collections.md",
+    "/content/taxonomies.md",
+    "/content/aliases.md",
+    "/content/feeds-and-sitemap.md",
+    "/content/search.md",
+  ]],
+  ["/templates/index.md", [
+    "/templates/layouts.md",
+    "/templates/variables.md",
+    "/templates/functions.md",
+  ]],
+  ["/configuration.md", []],
+  ["/building.md", []],
+] -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if page.url != url("/index.md") %}{{ page.title }} · {% endif %}{{ site.title }} documentation</title>
+{% if page.description %}<meta name="description" content="{{ page.description }}">{% endif %}
+<link rel="stylesheet" href="{{ asset("/style.css") }}">
+<link rel="stylesheet" href="{{ asset("/highlight.css") }}">
+</head>
+<body>
+<header class="masthead">
+  <a class="brand" href="{{ url("/index.md") }}">{{ site.title }}</a>
+  <span class="tagline">{{ site.description }}</span>
+</header>
+<div class="columns">
+<nav class="sidebar" aria-label="Documentation">
+  <ul>
+  {%- for section, entries in toc %}
+    {%- set section_page = page_by_path(section) %}
+    <li{% if section_page.url == page.url %} class="current"{% endif %}>
+      <a href="{{ section_page.url }}">{{ section_page.title }}</a>
+      {%- if entries %}
+      <ul>
+        {%- for entry in entries %}
+        {%- set entry_page = page_by_path(entry) %}
+        <li{% if entry_page.url == page.url %} class="current"{% endif %}><a href="{{ entry_page.url }}">{{ entry_page.title }}</a></li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+    </li>
+  {%- endfor %}
+  </ul>
+</nav>
+<main>
+  <article>
+    {% if ancestors | length > 1 %}<p class="breadcrumbs">{% for crumb in ancestors[1:] %}<a href="{{ crumb.url }}">{{ crumb.title }}</a> / {% endfor %}</p>{% endif %}
+    <h1>{{ page.title }}</h1>
+    {{ content }}
+    {% if children %}
+    <ul class="section-pages">
+      {%- for child in children %}
+      <li><a href="{{ child.url }}">{{ child.title }}</a>{% if child.description %}: {{ child.description }}{% endif %}</li>
+      {%- endfor %}
+    </ul>
+    {% endif %}
+  </article>
+</main>
+</div>
+{% if "mermaid" in code_languages %}
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true });
+</script>
+{% endif %}
+</body>
+</html>

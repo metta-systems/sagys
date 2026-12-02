@@ -1,0 +1,124 @@
+:root {
+  --text: #1f2328;
+  --muted: #59636e;
+  --accent: #8a4b08;
+  --rule: #d1d9e0;
+  --code-background: #f6f8fa;
+  --measure: 46rem;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  color: var(--text);
+  font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+a { color: var(--accent); }
+
+.masthead {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  padding: 1rem 2rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+.brand {
+  font-weight: 700;
+  font-size: 1.4rem;
+  text-decoration: none;
+}
+
+.tagline { color: var(--muted); }
+
+.columns {
+  display: flex;
+  gap: 3rem;
+  padding: 0 2rem;
+}
+
+.sidebar {
+  flex: 0 0 15rem;
+  padding: 1.5rem 0;
+  font-size: 0.95rem;
+}
+
+.sidebar ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sidebar > ul > li { margin-bottom: 0.9rem; }
+.sidebar > ul > li > a { font-weight: 600; }
+.sidebar ul ul { margin-top: 0.3rem; padding-left: 0.8rem; border-left: 1px solid var(--rule); }
+.sidebar a { color: var(--text); text-decoration: none; }
+.sidebar a:hover { color: var(--accent); }
+.sidebar .current > a { color: var(--accent); }
+
+main {
+  flex: 1;
+  min-width: 0;
+  max-width: var(--measure);
+  padding: 1.5rem 0 4rem;
+}
+
+.breadcrumbs {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+h1 { margin-top: 0.3rem; line-height: 1.2; }
+h2 { margin-top: 2.2rem; padding-bottom: 0.2rem; border-bottom: 1px solid var(--rule); }
+h3 { margin-top: 1.8rem; }
+
+code {
+  font: 0.88em/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+  background: var(--code-background);
+  padding: 0.1em 0.3em;
+  border-radius: 4px;
+}
+
+pre {
+  overflow-x: auto;
+  padding: 0.9rem 1rem;
+  background: var(--code-background);
+  border-radius: 6px;
+}
+
+pre code { padding: 0; background: none; }
+
+pre.mermaid { background: none; text-align: center; }
+
+table {
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.95rem;
+}
+
+th, td {
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+th { background: var(--code-background); }
+
+blockquote {
+  margin: 1rem 0;
+  padding: 0.2rem 1rem;
+  border-left: 4px solid var(--accent);
+  color: var(--muted);
+}
+
+.section-pages { padding-left: 1.2rem; }
+.section-pages li { margin-bottom: 0.4rem; }
+
+@media (max-width: 52rem) {
+  .columns { flex-direction: column; gap: 0; }
+  .sidebar { flex: none; border-bottom: 1px solid var(--rule); }
+}
