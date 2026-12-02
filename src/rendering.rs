@@ -55,6 +55,9 @@ impl Site {
         static_dir: &Path,
         include_drafts: bool,
     ) -> Result<Self, ContentErrors> {
+        let base_path = config.base_path();
+        let page_url =
+            |page: &ContentPage| format!("{base_path}{}", route_url(page.route_path.as_deref()));
         // Index and collection errors name content-relative sources.
         let in_content_root = |errors: Vec<ContentError>| {
             let in_content_root = |error| match error {
@@ -70,7 +73,10 @@ impl Site {
             .map_err(in_content_root)?;
         let collections = collection_members(&index, &config).map_err(in_content_root)?;
         let pages = index.pages();
-        let summaries: Vec<_> = pages.iter().map(page_value).collect();
+        let summaries: Vec<_> = pages
+            .iter()
+            .map(|page| page_value(page, &page_url(page)))
+            .collect();
         let content_assets = discover_assets(content_root, true);
         let static_assets = discover_assets(static_dir, false);
         let (assets, mut errors) = match (content_assets, static_assets) {
@@ -98,7 +104,7 @@ impl Site {
             .flat_map(|page| {
                 page.metadata.aliases.iter().map(|alias| Redirect {
                     output: alias_output(alias).expect("aliases are validated with the metadata"),
-                    target_url: route_url(page.route_path.as_deref()),
+                    target_url: page_url(page),
                     source: content_root.join(&page.source),
                 })
             })
@@ -123,10 +129,11 @@ impl Site {
                 .iter()
                 .map(|page| {
                     let source = slash_separated(&page.source);
-                    (source, route_url(page.route_path.as_deref()))
+                    (source, page_url(page))
                 })
                 .collect(),
             assets: assets.iter().map(|asset| asset.output.clone()).collect(),
+            base_path: base_path.clone(),
         });
         let lookups = TemplateLookups {
             targets: Arc::clone(&link_targets),
@@ -287,7 +294,7 @@ fn template_environment(
         let template_name = state.name();
         resolve_reference(template_name, path)
             .filter(|output| asset_lookups.targets.assets.contains(output))
-            .map(|output| format!("/{output}"))
+            .map(|output| format!("{}/{output}", asset_lookups.targets.base_path))
             .ok_or_else(|| missing("asset", path, template_name, "is not a published file"))
     });
 
@@ -395,6 +402,7 @@ fn template_error(error: &minijinja::Error) -> ContentError {
 /// Site configuration as exposed to templates as `site`.
 fn site_value(config: &SiteConfig) -> Value {
     context! {
+        base_path => config.base_path(),
         title => config.title.clone(),
         description => config.description.clone(),
         base_url => config.base_url.clone(),
@@ -403,7 +411,7 @@ fn site_value(config: &SiteConfig) -> Value {
 }
 
 /// A page's metadata as exposed to templates, as `page` and in page lists.
-fn page_value(page: &ContentPage) -> Value {
+fn page_value(page: &ContentPage, url: &str) -> Value {
     let metadata = &page.metadata;
     let timestamp = |timestamp: Option<time::OffsetDateTime>| {
         timestamp.map(|timestamp| timestamp.format(&Rfc3339).expect("valid timestamps format"))
@@ -417,7 +425,7 @@ fn page_value(page: &ContentPage) -> Value {
         tags => metadata.tags.clone(),
         draft => metadata.draft,
         extra => Value::from_pairs(metadata.extra.clone()),
-        url => route_url(page.route_path.as_deref()),
+        url => url,
         source => page.source.to_string_lossy(),
     }
 }

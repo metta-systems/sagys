@@ -41,9 +41,12 @@ struct PageScan {
 /// Check every HTML file below `output_dir`.
 ///
 /// `sources` maps output paths of pages to their source files, so problems name the file to fix.
+/// `base_path` is the decoded path the site is served under (`""` or `/sub`): the output directory
+/// is published at that path, so every internal reference must start with it.
 pub fn check_output(
     output_dir: &Path,
     sources: &HashMap<String, PathBuf>,
+    base_path: &str,
 ) -> Result<(), ContentErrors> {
     let mut files = HashSet::new();
     let mut scans = BTreeMap::new();
@@ -72,7 +75,7 @@ pub fn check_output(
     let mut errors = Vec::new();
     for (page, scan) in &scans {
         for reference in &scan.references {
-            if let Err(problem) = check_reference(page, reference, &files, &scans) {
+            if let Err(problem) = check_reference(page, reference, base_path, &files, &scans) {
                 let path = sources
                     .get(page)
                     .cloned()
@@ -130,12 +133,19 @@ fn scan(html: &str) -> PageScan {
 fn check_reference(
     page: &str,
     reference: &str,
+    base_path: &str,
     files: &HashSet<String>,
     scans: &BTreeMap<String, PageScan>,
 ) -> Result<(), String> {
-    let Some((target_path, fragment)) = resolve(page, reference) else {
+    let Some((site_path, fragment)) = resolve(&format!("{base_path}/{page}"), reference) else {
         return Ok(());
     };
+    let target_path = strip_base_path(&site_path, base_path).ok_or_else(|| {
+        format!(
+            "broken link `{reference}`: `/{site_path}` is outside the site's base path `{base_path}/`; \
+             use `url()` and `asset()` in templates"
+        )
+    })?;
     let target = output_file(&target_path, files).ok_or_else(|| {
         format!("broken link `{reference}`: nothing is published at `/{target_path}`")
     })?;
@@ -172,7 +182,7 @@ fn decode(text: &str) -> String {
 }
 
 /// Percent-decode UTF-8; `None` if the result is not valid UTF-8.
-fn percent_decode(text: &str) -> Option<String> {
+pub(crate) fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -193,6 +203,21 @@ fn percent_decode(text: &str) -> Option<String> {
         }
     }
     String::from_utf8(decoded).ok()
+}
+
+/// The output-relative path of a site path below the base path; `None` outside it.
+fn strip_base_path(site_path: &str, base_path: &str) -> Option<String> {
+    let base_directory = base_path.trim_start_matches('/');
+    if base_directory.is_empty() {
+        return Some(site_path.to_owned());
+    }
+    if site_path == base_directory {
+        return Some(String::new());
+    }
+    site_path
+        .strip_prefix(base_directory)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .map(str::to_owned)
 }
 
 /// The output file a path refers to: the file itself, or a directory's `index.html`.
@@ -263,6 +288,23 @@ mod tests {
         ] {
             assert_eq!(resolved("index.html", reference), None, "{reference}");
         }
+    }
+
+    #[test]
+    fn strips_the_base_path() {
+        assert_eq!(strip_base_path("blog/", "").as_deref(), Some("blog/"));
+        assert_eq!(
+            strip_base_path("sub/blog/", "/sub").as_deref(),
+            Some("blog/")
+        );
+        assert_eq!(strip_base_path("sub/", "/sub").as_deref(), Some(""));
+        assert_eq!(strip_base_path("sub", "/sub").as_deref(), Some(""));
+        assert_eq!(
+            strip_base_path("a/b/page/", "/a/b").as_deref(),
+            Some("page/")
+        );
+        assert_eq!(strip_base_path("blog/", "/sub"), None);
+        assert_eq!(strip_base_path("subway/", "/sub"), None);
     }
 
     #[test]

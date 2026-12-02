@@ -19,12 +19,14 @@ pub struct LinkTargets {
     pub pages: HashMap<String, String>,
     /// Output paths of published assets.
     pub assets: HashSet<String>,
+    /// The decoded path the site is served under (`""` or `/sub`), prefixed to generated URLs.
+    pub base_path: String,
 }
 
 /// Where a Markdown link or image should point.
 ///
-/// - External URLs, fragment-only links and root-relative URLs are left alone (`Ok(None)`);
-///   root-relative URLs are checked later, against the generated HTML.
+/// - External URLs and fragment-only links are left alone (`Ok(None)`). Root-relative URLs get the
+///   base path in front, and are checked later, against the generated HTML.
 /// - A path to a `.md` file becomes that page's URL, relative to the page's directory, or to the
 ///   content root with a leading `/`.
 /// - Any other relative path must be a published asset and becomes its root-relative URL.
@@ -38,8 +40,13 @@ pub fn resolve_link(
     let suffix_start = url.find(['#', '?']).unwrap_or(url.len());
     let (path, suffix) = url.split_at(suffix_start);
     let is_markdown = path.ends_with(".md");
-    if path.is_empty() || is_external(path) || (path.starts_with('/') && !is_markdown) {
+    if path.is_empty() || is_external(path) {
         return Ok(None);
+    }
+    if path.starts_with('/') && !is_markdown {
+        let with_base =
+            (!targets.base_path.is_empty()).then(|| format!("{}{url}", targets.base_path));
+        return Ok(with_base);
     }
 
     let (base, relative) = match path.strip_prefix('/') {
@@ -63,7 +70,7 @@ pub fn resolve_link(
         return Ok(Some(format!("{page_url}{suffix}")));
     }
     if targets.assets.contains(&target) {
-        return Ok(Some(format!("/{target}{suffix}")));
+        return Ok(Some(format!("{}/{target}{suffix}", targets.base_path)));
     }
     Err(format!(
         "link `{url}` points to `{target}`, which is not a published file; link to pages by their \
@@ -216,6 +223,7 @@ mod tests {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            base_path: String::new(),
         }
     }
 
@@ -279,6 +287,30 @@ mod tests {
             rewritten("products/metta", "../../site.css#v2"),
             "/site.css#v2"
         );
+    }
+
+    #[test]
+    fn prefixes_the_base_path() {
+        let mut targets = targets();
+        targets.base_path = "/sub".to_owned();
+        targets
+            .pages
+            .insert("blog/index.md".to_owned(), "/sub/blog/".to_owned());
+        let resolve = |url| resolve_link(&targets, Path::new("products/metta"), url).unwrap();
+
+        assert_eq!(resolve("/blog/").as_deref(), Some("/sub/blog/"));
+        assert_eq!(
+            resolve("/blog/#latest").as_deref(),
+            Some("/sub/blog/#latest")
+        );
+        assert_eq!(
+            resolve("logo.svg").as_deref(),
+            Some("/sub/products/metta/logo.svg")
+        );
+        // Page URLs already carry the prefix in the targets.
+        assert_eq!(resolve("/blog/index.md").as_deref(), Some("/sub/blog/"));
+        assert_eq!(resolve("https://example.com/"), None);
+        assert_eq!(resolve("#top"), None);
     }
 
     #[test]

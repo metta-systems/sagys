@@ -7,6 +7,7 @@ use {
         kdl_fields::{
             SourceError, integer, line_and_column, node_error, string, syntax_error, value_map,
         },
+        validation::percent_decode,
     },
     kdl::{KdlDocument, KdlNode},
     minijinja::Value,
@@ -46,6 +47,22 @@ pub enum CollectionSort {
     #[default]
     DateDescending,
     DateAscending,
+}
+
+impl SiteConfig {
+    /// The decoded path the site is served under, without a trailing slash: `""` for a site at
+    /// the root of its domain, `/sub` for `base-url "https://example.com/sub/"`.
+    pub fn base_path(&self) -> String {
+        let Some(url) = self
+            .base_url
+            .as_deref()
+            .and_then(|url| Url::parse(url).ok())
+        else {
+            return String::new();
+        };
+        let path = url.path().trim_end_matches('/');
+        percent_decode(path).unwrap_or_else(|| path.to_owned())
+    }
 }
 
 /// Read and parse the configuration file.
@@ -302,6 +319,24 @@ collection "notes" {
         assert_eq!(
             config.base_url.as_deref(),
             Some("https://example.com/sub/dir")
+        );
+    }
+
+    #[test]
+    fn derives_the_base_path() {
+        let base_path = |url: &str| {
+            parse_config(&format!("site {{ title \"a\"; base-url \"{url}\"; }}"))
+                .unwrap()
+                .base_path()
+        };
+        assert_eq!(base_path("https://example.com"), "");
+        assert_eq!(base_path("https://example.com/"), "");
+        assert_eq!(base_path("https://example.com/sub/"), "/sub");
+        assert_eq!(base_path("https://example.com/a/b"), "/a/b");
+        assert_eq!(base_path("https://example.com/привет/"), "/привет");
+        assert_eq!(
+            parse_config("site { title \"a\"; }").unwrap().base_path(),
+            ""
         );
     }
 

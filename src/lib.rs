@@ -46,6 +46,7 @@ pub fn default_build_options() -> BuildOptions {
 pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), Box<dyn Error>> {
     let config = config::load_config(&project_root.join("site.kdl"))?;
     let content_root = project_root.join("content");
+    let base_path = config.base_path();
     let output_dir = options.output_dir.clone();
     publish::check_output_location(
         &output_dir,
@@ -76,7 +77,8 @@ pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), 
     .map_err(|error| unchanged(&error))?;
     assets::copy_assets(&assets, &staging)?;
     aliases::write_redirects(&redirects, &staging)?;
-    validation::check_output(&staging, &sources).map_err(|errors| unchanged(&errors))?;
+    validation::check_output(&staging, &sources, &base_path)
+        .map_err(|errors| unchanged(&errors))?;
     publish::publish(&staging, &output_dir)?;
     Ok(())
 }
