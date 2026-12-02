@@ -166,15 +166,18 @@ impl Site {
         &self.assets
     }
 
-    /// The source file of each page, by output path.
-    pub fn page_sources(&self) -> HashMap<String, PathBuf> {
-        let pages = self.index.pages().iter();
-        pages
-            .map(|page| {
-                let output = route_output(page.route_path.as_deref());
-                (output, self.content_root.join(&page.source))
-            })
-            .collect()
+    /// The source file of every page and HTML asset, by output path.
+    pub fn output_sources(&self) -> HashMap<String, PathBuf> {
+        let pages = self.index.pages().iter().map(|page| {
+            let output = route_output(page.route_path.as_deref());
+            (output, self.content_root.join(&page.source))
+        });
+        let html_assets = self
+            .assets
+            .iter()
+            .filter(|asset| asset.output.ends_with(".html"))
+            .map(|asset| (asset.output.clone(), asset.source.clone()));
+        pages.chain(html_assets).collect()
     }
 
     pub fn into_route(self) -> ContentRoute {

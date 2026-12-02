@@ -78,8 +78,13 @@ impl Site {
     }
 
     pub fn build(&self) -> Result<(), String> {
+        self.build_into(&self.root.path().join("dist"))
+    }
+
+    /// Build with a chosen output directory.
+    pub fn build_into(&self, output_dir: &Path) -> Result<(), String> {
         let mut options = default_build_options();
-        options.output_dir = self.root.path().join("dist");
+        options.output_dir = output_dir.to_owned();
         options.static_dir = self.root.path().join("static");
         options.cache_dir = self.root.path().join("cache");
         build_site(self.root.path(), options).map_err(|error| error.to_string())

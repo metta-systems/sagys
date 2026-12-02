@@ -6,6 +6,7 @@ pub mod index;
 pub mod kdl_fields;
 pub mod links;
 pub mod metadata;
+pub mod publish;
 pub mod rendering;
 pub mod routing;
 pub mod validation;
@@ -32,28 +33,47 @@ pub fn default_build_options() -> BuildOptions {
     }
 }
 
-/// Build the site in `project_root` (holding `site.kdl` and `content/`) with Maudit, then publish
-/// assets.
+/// Build the site in `project_root` (holding `site.kdl` and `content/`) and publish it to
+/// `options.output_dir`.
+///
+/// The build is staged: Maudit renders into a staging directory, assets are copied there and every
+/// internal link is checked, and only then does the staging directory replace the output. A failed
+/// build leaves the previous output untouched.
 ///
 /// `options.static_dir` is copied by us rather than by Maudit, which would also copy hidden files
-/// and overwrite pages without warning. Drafts are published only under `maudit dev`. Finally every
-/// internal link and fragment in the generated HTML is checked.
+/// and overwrite pages without warning. Drafts are published only under `maudit dev`.
 pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), Box<dyn Error>> {
     let config = config::load_config(&project_root.join("site.kdl"))?;
     let content_root = project_root.join("content");
+    let output_dir = options.output_dir.clone();
+    publish::check_output_location(
+        &output_dir,
+        &[project_root, &content_root, &options.static_dir],
+    )?;
+
     let site = rendering::Site::load(config, &content_root, &options.static_dir, maudit::is_dev())?;
     let assets = site.assets().to_vec();
-    let page_sources = site.page_sources();
+    let sources = site.output_sources();
+    let staging = publish::staging_dir(&options.cache_dir);
     // An empty path never exists, which turns Maudit's own static copying off.
     options.static_dir = PathBuf::new();
-    let output_dir = options.output_dir.clone();
+    options.output_dir = staging.clone();
 
+    let unchanged = |error: &dyn std::fmt::Display| {
+        format!(
+            "{error}\nThe failed build is in {}; {} is unchanged.",
+            staging.display(),
+            output_dir.display()
+        )
+    };
     coronate(
         routes![site.into_route()],
         maudit::content_sources![],
         options,
-    )?;
-    assets::copy_assets(&assets, &output_dir)?;
-    validation::check_output(&output_dir, &page_sources)?;
+    )
+    .map_err(|error| unchanged(&error))?;
+    assets::copy_assets(&assets, &staging)?;
+    validation::check_output(&staging, &sources).map_err(|errors| unchanged(&errors))?;
+    publish::publish(&staging, &output_dir)?;
     Ok(())
 }

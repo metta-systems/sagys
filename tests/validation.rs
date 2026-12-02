@@ -66,7 +66,7 @@ fn missing_fragments_fail() {
         ),
         "{error}"
     );
-    assert_eq!(error.lines().count(), 1, "{error}");
+    assert_eq!(error.matches("broken link").count(), 1, "{error}");
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn root_relative_markdown_links_are_checked() {
         error.contains("about.md: broken link `/missing/`"),
         "{error}"
     );
-    assert_eq!(error.lines().count(), 1, "{error}");
+    assert_eq!(error.matches("broken link").count(), 1, "{error}");
 }
 
 #[test]
@@ -111,7 +111,10 @@ fn static_html_files_are_checked_too() {
     assert!(error.contains("broken link `/gone/`"), "{error}");
     assert!(error.contains("(in 404.html)"), "{error}");
     assert!(
-        error.contains(&format!("dist{}404.html", std::path::MAIN_SEPARATOR)),
+        error.contains(&format!(
+            "static{}404.html: broken link",
+            std::path::MAIN_SEPARATOR
+        )),
         "{error}"
     );
 }
