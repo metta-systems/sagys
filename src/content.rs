@@ -2,6 +2,7 @@
 
 use {
     crate::{
+        kdl_fields::line_and_column,
         metadata::{Metadata, parse_source},
         routing::route_path_for_source,
     },
@@ -27,7 +28,7 @@ pub struct ContentPage {
 #[derive(Debug, Error)]
 pub enum ContentError {
     #[error("{}:{line}:{column}: {message}", path.display())]
-    Metadata {
+    Source {
         path: PathBuf,
         line: usize,
         column: usize,
@@ -122,7 +123,7 @@ fn load_page(content_root: &Path, path: &Path) -> Result<Option<ContentPage>, Co
     })?;
     let (metadata, markdown) = parse_source(&text).map_err(|error| {
         let (line, column) = line_and_column(&text, error.offset);
-        ContentError::Metadata {
+        ContentError::Source {
             path: path.to_owned(),
             line,
             column,
@@ -136,15 +137,6 @@ fn load_page(content_root: &Path, path: &Path) -> Result<Option<ContentPage>, Co
         metadata,
         markdown: markdown.to_owned(),
     }))
-}
-
-/// One-based position of a byte offset, counting columns in characters.
-fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
-    let before = &text[..text.floor_char_boundary(offset)];
-    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
-    let line = before.matches('\n').count() + 1;
-    let column = before[line_start..].chars().count() + 1;
-    (line, column)
 }
 
 #[cfg(test)]

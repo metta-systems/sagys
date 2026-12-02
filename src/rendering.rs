@@ -3,6 +3,7 @@
 use {
     crate::{
         assets::{AssetFile, discover_assets, find_collisions},
+        config::SiteConfig,
         content::{ContentError, ContentErrors, ContentPage, load_content},
         index::{PageId, SiteIndex},
         routing::{ContentRoute, route_output, route_url},
@@ -32,6 +33,8 @@ pub struct Site {
     layouts: Vec<String>,
     /// Each page's metadata as a template value, by page id.
     summaries: Vec<Value>,
+    /// Site configuration as a template value.
+    site: Value,
     templates: Environment<'static>,
     /// Content assets followed by static files.
     assets: Vec<AssetFile>,
@@ -40,6 +43,7 @@ pub struct Site {
 impl Site {
     /// Load content and assets, and check every layout and output path before anything is built.
     pub fn load(
+        config: SiteConfig,
         content_root: &Path,
         static_dir: &Path,
         include_drafts: bool,
@@ -120,6 +124,7 @@ impl Site {
             index,
             layouts,
             summaries,
+            site: site_value(&config),
             templates,
             assets,
         })
@@ -159,6 +164,7 @@ impl Site {
             summaries.collect::<Vec<_>>()
         };
         let page_context = context! {
+            site => self.site.clone(),
             page => self.summaries[page_id].clone(),
             content => Value::from_safe_string(content),
             parent => self.index.parent(page_id).map(|parent| self.summaries[parent].clone()),
@@ -246,6 +252,16 @@ fn template_error(error: &minijinja::Error) -> ContentError {
         message = format!("{message}\n{debug_info}");
     }
     ContentError::Template { message }
+}
+
+/// Site configuration as exposed to templates as `site`.
+fn site_value(config: &SiteConfig) -> Value {
+    context! {
+        title => config.title.clone(),
+        description => config.description.clone(),
+        base_url => config.base_url.clone(),
+        extra => Value::from_pairs(config.extra.clone()),
+    }
 }
 
 /// A page's metadata as exposed to templates, as `page` and in page lists.

@@ -179,3 +179,60 @@ fn slugs_change_urls_and_collisions_are_reported() {
         "{error}"
     );
 }
+
+#[test]
+fn templates_see_the_site_configuration() {
+    let site = Site::new(&[
+        (
+            "site.kdl",
+            "site {\n    title \"My website\"\n    base-url \"https://example.com/\"\n    extra author=\"Ada\"\n}",
+        ),
+        (
+            "_layout.html",
+            "{{ page.title }} | {{ site.title }} | {{ site.base_url }}{{ page.url }} | {{ site.extra.author }} | {{ site.description }}",
+        ),
+        ("index.md", &page("Home", "", "")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(
+        site.output("index.html"),
+        "Home | My website | https://example.com/ | Ada | "
+    );
+}
+
+#[test]
+fn configuration_errors_point_into_site_kdl() {
+    let site = Site::new(&[
+        (
+            "site.kdl",
+            "site {\n    title \"Site\"\n    colour \"red\"\n}",
+        ),
+        ("_layout.html", ""),
+        ("index.md", &page("Home", "", "")),
+    ]);
+    let error = site.build().unwrap_err();
+    assert!(
+        error.contains("site.kdl:3:5: `colour` is not a known field"),
+        "{error}"
+    );
+
+    let missing = Site::new(&[("_layout.html", ""), ("index.md", &page("Home", "", ""))]);
+    std::fs::remove_file(missing.root.path().join("site.kdl")).unwrap();
+    let error = missing.build().unwrap_err();
+    assert!(error.contains("site.kdl"), "{error}");
+}
+
+/// Page URLs stay literal (decided in section 15 of the plan); only RSS and sitemap URLs will be
+/// percent-encoded.
+#[test]
+fn non_ascii_page_urls_stay_literal() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ page.url }}"),
+        ("index.md", &page("Home", "", "")),
+        ("notes/привет.md", &page("Hello", "", "")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(site.output("notes/привет/index.html"), "/notes/привет/");
+}

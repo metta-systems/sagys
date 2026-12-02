@@ -1,6 +1,8 @@
 pub mod assets;
+pub mod config;
 pub mod content;
 pub mod index;
+pub mod kdl_fields;
 pub mod metadata;
 pub mod rendering;
 pub mod routing;
@@ -27,12 +29,15 @@ pub fn default_build_options() -> BuildOptions {
     }
 }
 
-/// Build the site under `content_root` with Maudit, then publish assets.
+/// Build the site in `project_root` (holding `site.kdl` and `content/`) with Maudit, then publish
+/// assets.
 ///
 /// `options.static_dir` is copied by us rather than by Maudit, which would also copy hidden files
 /// and overwrite pages without warning. Drafts are published only under `maudit dev`.
-pub fn build_site(content_root: &Path, mut options: BuildOptions) -> Result<(), Box<dyn Error>> {
-    let site = rendering::Site::load(content_root, &options.static_dir, maudit::is_dev())?;
+pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), Box<dyn Error>> {
+    let config = config::load_config(&project_root.join("site.kdl"))?;
+    let content_root = project_root.join("content");
+    let site = rendering::Site::load(config, &content_root, &options.static_dir, maudit::is_dev())?;
     let assets = site.assets().to_vec();
     // An empty path never exists, which turns Maudit's own static copying off.
     options.static_dir = PathBuf::new();

@@ -15,11 +15,21 @@ pub struct Site {
 impl Site {
     pub fn new(files: &[(&str, &str)]) -> Self {
         let root = TempDir::new().unwrap();
-        // Paths below `static/` go to the static directory, everything else to `content/`.
+        // `site.kdl` and paths below `static/` go to the project root, everything else to
+        // `content/`. A default `site.kdl` is written unless one is given.
+        let has_config = files.iter().any(|(path, _)| *path == "site.kdl");
+        if !has_config {
+            fs::write(
+                root.path().join("site.kdl"),
+                "site { title \"Test site\"; }",
+            )
+            .unwrap();
+        }
         for (path, text) in files {
-            let path = match path.strip_prefix("static/") {
-                Some(static_path) => root.path().join("static").join(static_path),
-                None => root.path().join("content").join(path),
+            let path = if *path == "site.kdl" || path.starts_with("static/") {
+                root.path().join(path)
+            } else {
+                root.path().join("content").join(path)
             };
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
@@ -32,7 +42,7 @@ impl Site {
         options.output_dir = self.root.path().join("dist");
         options.static_dir = self.root.path().join("static");
         options.cache_dir = self.root.path().join("cache");
-        build_site(&self.root.path().join("content"), options).map_err(|error| error.to_string())
+        build_site(self.root.path(), options).map_err(|error| error.to_string())
     }
 
     pub fn output(&self, path: &str) -> String {

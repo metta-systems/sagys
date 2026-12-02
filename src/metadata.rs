@@ -1,10 +1,12 @@
 //! KDL frontmatter: splitting it from Markdown and parsing it into typed metadata.
 
 use {
-    kdl::{KdlDocument, KdlNode, KdlValue},
+    crate::kdl_fields::{
+        SourceError, boolean, integer, node_error, single, string, strings, syntax_error, value_map,
+    },
+    kdl::{KdlDocument, KdlNode},
     minijinja::Value,
     std::collections::{BTreeMap, HashSet},
-    thiserror::Error,
     time::{
         Date, OffsetDateTime, Time, UtcOffset,
         format_description::well_known::{Iso8601, Rfc3339},
@@ -12,23 +14,6 @@ use {
 };
 
 const DELIMITER: &str = "+++";
-
-/// A problem at a byte offset in the source text.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("{message}")]
-pub struct MetadataError {
-    pub offset: usize,
-    pub message: String,
-}
-
-impl MetadataError {
-    fn new(offset: usize, message: impl Into<String>) -> Self {
-        Self {
-            offset,
-            message: message.into(),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct Metadata {
@@ -56,22 +41,22 @@ struct SplitSource<'source> {
 }
 
 /// Parse a whole Markdown file into its metadata and body.
-pub fn parse_source(source: &str) -> Result<(Metadata, &str), MetadataError> {
+pub fn parse_source(source: &str) -> Result<(Metadata, &str), SourceError> {
     let split = split_source(source)?;
-    let metadata = parse_metadata(split.frontmatter).map_err(|error| MetadataError {
+    let metadata = parse_metadata(split.frontmatter).map_err(|error| SourceError {
         offset: error.offset + split.frontmatter_offset,
         ..error
     })?;
     Ok((metadata, split.body))
 }
 
-fn split_source(source: &str) -> Result<SplitSource<'_>, MetadataError> {
+fn split_source(source: &str) -> Result<SplitSource<'_>, SourceError> {
     let byte_order_mark_length = source.len() - source.trim_start_matches('\u{feff}').len();
     let mut lines = source[byte_order_mark_length..].split_inclusive('\n');
 
     let opening = lines.next().unwrap_or_default();
     if opening.trim_end() != DELIMITER {
-        return Err(MetadataError::new(
+        return Err(SourceError::new(
             byte_order_mark_length,
             "missing frontmatter: the file must start with a `+++` line",
         ));
@@ -90,13 +75,13 @@ fn split_source(source: &str) -> Result<SplitSource<'_>, MetadataError> {
         line_offset += line.len();
     }
 
-    Err(MetadataError::new(
+    Err(SourceError::new(
         byte_order_mark_length,
         "unclosed frontmatter: no closing `+++` line",
     ))
 }
 
-fn parse_metadata(frontmatter: &str) -> Result<Metadata, MetadataError> {
+fn parse_metadata(frontmatter: &str) -> Result<Metadata, SourceError> {
     let document: KdlDocument = frontmatter.parse().map_err(syntax_error)?;
 
     let mut metadata = Metadata::default();
@@ -129,62 +114,13 @@ fn parse_metadata(frontmatter: &str) -> Result<Metadata, MetadataError> {
 
     if metadata.title.trim().is_empty() {
         let message = "`title` is required and must not be empty";
-        return Err(MetadataError::new(0, message));
+        return Err(SourceError::new(0, message));
     }
     Ok(metadata)
 }
 
-fn syntax_error(error: kdl::KdlError) -> MetadataError {
-    let Some(diagnostic) = error.diagnostics.first() else {
-        return MetadataError::new(0, error.to_string());
-    };
-    let mut message = diagnostic
-        .message
-        .clone()
-        .unwrap_or_else(|| "invalid KDL".to_owned());
-    if let Some(help) = &diagnostic.help {
-        message = format!("{message} ({help})");
-    }
-    MetadataError::new(diagnostic.span.offset(), message)
-}
-
-fn node_error(node: &KdlNode, problem: &str) -> MetadataError {
-    let name = node.name();
-    MetadataError::new(
-        name.span().offset(),
-        format!("`{}` {problem}", name.value()),
-    )
-}
-
-/// All arguments of a node that has nothing but arguments.
-fn arguments(node: &KdlNode) -> Result<Vec<&KdlValue>, MetadataError> {
-    let has_properties = node.entries().iter().any(|entry| entry.name().is_some());
-    if has_properties || node.children().is_some() {
-        return Err(node_error(node, "takes only plain values"));
-    }
-    Ok(node.entries().iter().map(|entry| entry.value()).collect())
-}
-
-fn single<'node, Converted>(
-    node: &'node KdlNode,
-    expected: &str,
-    convert: impl Fn(&'node KdlValue) -> Option<Converted>,
-) -> Result<Converted, MetadataError> {
-    match arguments(node)?.as_slice() {
-        [value] => convert(value),
-        _ => None,
-    }
-    .ok_or_else(|| node_error(node, &format!("must be {expected}")))
-}
-
-fn string(node: &KdlNode) -> Result<String, MetadataError> {
-    single(node, "one string", |value| {
-        value.as_string().map(str::to_owned)
-    })
-}
-
 /// A replacement for the last URL segment of the page.
-fn slug(node: &KdlNode) -> Result<String, MetadataError> {
+fn slug(node: &KdlNode) -> Result<String, SourceError> {
     let slug = string(node)?;
     let is_segment = !slug.is_empty()
         && !slug.contains(['/', '\\'])
@@ -199,25 +135,7 @@ fn slug(node: &KdlNode) -> Result<String, MetadataError> {
     Ok(slug)
 }
 
-fn integer(node: &KdlNode) -> Result<i64, MetadataError> {
-    single(node, "one integer", |value| {
-        i64::try_from(value.as_integer()?).ok()
-    })
-}
-
-fn boolean(node: &KdlNode) -> Result<bool, MetadataError> {
-    single(node, "`#true` or `#false`", KdlValue::as_bool)
-}
-
-fn strings(node: &KdlNode) -> Result<Vec<String>, MetadataError> {
-    arguments(node)?
-        .into_iter()
-        .map(|value| value.as_string().map(str::to_owned))
-        .collect::<Option<_>>()
-        .ok_or_else(|| node_error(node, "must contain only strings"))
-}
-
-fn timestamp(node: &KdlNode) -> Result<OffsetDateTime, MetadataError> {
+fn timestamp(node: &KdlNode) -> Result<OffsetDateTime, SourceError> {
     single(
         node,
         "a YYYY-MM-DD date or an RFC 3339 timestamp",
@@ -237,63 +155,11 @@ fn timestamp(node: &KdlNode) -> Result<OffsetDateTime, MetadataError> {
     )
 }
 
-/// Properties and child nodes of `node` as one map.
-fn value_map(node: &KdlNode) -> Result<BTreeMap<String, Value>, MetadataError> {
-    let mut map = BTreeMap::new();
-    let mut insert = |key: &str, value: Value| {
-        if map.insert(key.to_owned(), value).is_some() {
-            return Err(node_error(node, &format!("defines `{key}` more than once")));
-        }
-        Ok(())
-    };
-
-    for entry in node.entries() {
-        let Some(name) = entry.name() else {
-            return Err(node_error(node, "cannot mix plain values with named ones"));
-        };
-        insert(name.value(), scalar(node, entry.value())?)?;
-    }
-    for child in node.children().into_iter().flat_map(KdlDocument::nodes) {
-        insert(child.name().value(), node_value(child)?)?;
-    }
-    Ok(map)
-}
-
-/// One argument is a scalar, several are a list, properties and children are a map.
-fn node_value(node: &KdlNode) -> Result<Value, MetadataError> {
-    let is_map =
-        node.children().is_some() || node.entries().iter().any(|entry| entry.name().is_some());
-    if is_map {
-        return Ok(Value::from_pairs(value_map(node)?));
-    }
-    match node.entries() {
-        [] => Err(node_error(node, "has no value")),
-        [entry] => scalar(node, entry.value()),
-        entries => entries
-            .iter()
-            .map(|entry| scalar(node, entry.value()))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::from),
-    }
-}
-
-fn scalar(node: &KdlNode, value: &KdlValue) -> Result<Value, MetadataError> {
-    Ok(match value {
-        KdlValue::String(text) => Value::from(text.as_str()),
-        KdlValue::Integer(number) => Value::from(
-            i64::try_from(*number).map_err(|_| node_error(node, "has an integer out of range"))?,
-        ),
-        KdlValue::Float(number) => Value::from(*number),
-        KdlValue::Bool(flag) => Value::from(*flag),
-        KdlValue::Null => Value::from(()),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use {super::*, minijinja::Environment};
 
-    fn parse(frontmatter: &str) -> Result<Metadata, MetadataError> {
+    fn parse(frontmatter: &str) -> Result<Metadata, SourceError> {
         parse_metadata(frontmatter)
     }
 
