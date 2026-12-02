@@ -11,6 +11,7 @@ pub mod metadata;
 pub mod publish;
 pub mod rendering;
 pub mod routing;
+pub mod sitemap;
 pub mod validation;
 
 use {
@@ -57,7 +58,7 @@ pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), 
     let site = rendering::Site::load(config, &content_root, &options.static_dir, maudit::is_dev())?;
     let assets = site.assets().to_vec();
     let redirects = site.redirects().to_vec();
-    let feeds = site.feeds().to_vec();
+    let generated_files = site.generated_files().to_vec();
     let sources = site.output_sources();
     let staging = publish::staging_dir(&options.cache_dir);
     // An empty path never exists, which turns Maudit's own static copying off.
@@ -79,10 +80,10 @@ pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), 
     .map_err(|error| unchanged(&error))?;
     assets::copy_assets(&assets, &staging)?;
     aliases::write_redirects(&redirects, &staging)?;
-    for feed in &feeds {
-        let destination = staging.join(&feed.output);
+    for generated in &generated_files {
+        let destination = staging.join(&generated.output);
         let written = std::fs::create_dir_all(destination.parent().expect("outputs have a parent"))
-            .and_then(|()| std::fs::write(&destination, &feed.contents));
+            .and_then(|()| std::fs::write(&destination, &generated.contents));
         written.map_err(|error| content::ContentError::Copy {
             path: destination,
             source: error,

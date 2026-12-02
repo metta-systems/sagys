@@ -53,6 +53,7 @@ fn builds_every_page_and_asset_at_its_url() {
             "products/metta/logo.svg",
             "products/metta/style.css",
             "site.css",
+            "sitemap.xml",
         ]
     );
 
@@ -179,13 +180,17 @@ fn a_third_product_needs_only_files() {
         ["/site.css", "/products/gamma/gamma.css"]
     );
 
-    // Only the catalog changed; every other existing output is identical.
+    // Only the catalog and the sitemap changed; every other existing output is identical.
     let changed: Vec<_> = before
         .iter()
         .filter(|(path, contents)| after.get(*path) != Some(*contents))
         .map(|(path, _)| path.as_str())
         .collect();
-    assert_eq!(changed, ["products/index.html"]);
+    assert_eq!(changed, ["products/index.html", "sitemap.xml"]);
+    assert!(
+        text(&after, "sitemap.xml").contains("<loc>https://example.com/products/gamma/</loc>"),
+        "the new product is listed in the sitemap"
+    );
     let added: Vec<_> = after
         .keys()
         .filter(|path| !before.contains_key(*path))

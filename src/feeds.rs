@@ -10,9 +10,9 @@ use {
     url::Url,
 };
 
-/// A finished feed file.
+/// A finished generated file, such as a feed or the sitemap.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FeedFile {
+pub struct GeneratedFile {
     /// Output-relative path, such as `blog/rss.xml`.
     pub output: String,
     pub contents: String,

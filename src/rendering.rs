@@ -7,10 +7,11 @@ use {
         collections::{Pagination, collection_members, paginated_route_path, paginations},
         config::SiteConfig,
         content::{ContentError, ContentErrors, ContentPage, load_content},
-        feeds::{FeedChannel, FeedEntry, FeedFile, absolute_url, atom, rss},
+        feeds::{FeedChannel, FeedEntry, GeneratedFile, absolute_url, atom, rss},
         index::{PageId, SiteIndex},
         links::{LinkTargets, markdown_options, normalize},
         routing::{ContentRoute, route_output, route_url},
+        sitemap::{SitemapEntry, sitemap},
     },
     maudit::{content::render_markdown, route::PageContext},
     minijinja::{
@@ -57,8 +58,8 @@ pub struct Site {
     assets: Vec<AssetFile>,
     /// Redirect pages for every page's aliases.
     redirects: Vec<Redirect>,
-    /// RSS and Atom feeds of collections.
-    feeds: Vec<FeedFile>,
+    /// RSS and Atom feeds of collections, and the sitemap.
+    generated_files: Vec<GeneratedFile>,
     /// What Markdown links may point to.
     link_targets: Arc<LinkTargets>,
 }
@@ -126,7 +127,32 @@ impl Site {
                 )
             })
             .collect();
-        let feeds = collection_feeds(&config, &index, &collections, &page_url);
+        let mut generated_files = collection_feeds(&config, &index, &collections, &page_url);
+        if let Some(base_url) = config.base_url.as_deref() {
+            let entries: Vec<_> = targets
+                .iter()
+                .map(|&target| {
+                    let route_path = target_route_path(&index, &paginations, target);
+                    let url = format!("{base_path}{}", route_url(route_path.as_deref()));
+                    // Frontmatter dates only, for the same reason as in feeds.
+                    let last_modified = match target {
+                        RenderTarget::Page(page_id) => {
+                            let metadata = &pages[page_id].metadata;
+                            metadata.updated.or(metadata.date)
+                        }
+                        RenderTarget::LaterPage { .. } => None,
+                    };
+                    SitemapEntry {
+                        location: absolute_url(base_url, &url),
+                        last_modified,
+                    }
+                })
+                .collect();
+            generated_files.push(GeneratedFile {
+                output: "sitemap.xml".to_owned(),
+                contents: sitemap(&entries),
+            });
+        }
         let config_path = content_root
             .parent()
             .unwrap_or(Path::new(""))
@@ -155,9 +181,9 @@ impl Site {
                     .map(|asset| (asset.output.as_str(), asset.source.as_path())),
             )
             .chain(
-                feeds
+                generated_files
                     .iter()
-                    .map(|feed| (feed.output.as_str(), config_path.as_path())),
+                    .map(|generated| (generated.output.as_str(), config_path.as_path())),
             );
         errors.extend(find_collisions(outputs));
 
@@ -224,7 +250,7 @@ impl Site {
             templates,
             assets,
             redirects,
-            feeds,
+            generated_files,
             link_targets,
         })
     }
@@ -237,8 +263,9 @@ impl Site {
         &self.redirects
     }
 
-    pub fn feeds(&self) -> &[FeedFile] {
-        &self.feeds
+    /// Feeds and the sitemap.
+    pub fn generated_files(&self) -> &[GeneratedFile] {
+        &self.generated_files
     }
 
     /// The source file of every page, redirect and HTML asset, by output path.
@@ -387,7 +414,7 @@ fn collection_feeds(
     index: &SiteIndex,
     members: &std::collections::BTreeMap<String, Vec<PageId>>,
     page_url: &dyn Fn(&ContentPage) -> String,
-) -> Vec<FeedFile> {
+) -> Vec<GeneratedFile> {
     let mut feeds = Vec::new();
     for collection in &config.collections {
         if collection.rss.is_none() && collection.atom.is_none() {
@@ -436,14 +463,14 @@ fn collection_feeds(
         };
         if let Some(output) = &collection.rss {
             let contents = rss(&channel(output), &entries);
-            feeds.push(FeedFile {
+            feeds.push(GeneratedFile {
                 output: output.clone(),
                 contents,
             });
         }
         if let Some(output) = &collection.atom {
             let contents = atom(&channel(output), &entries);
-            feeds.push(FeedFile {
+            feeds.push(GeneratedFile {
                 output: output.clone(),
                 contents,
             });
