@@ -7,3 +7,5 @@ extra logo="logo.svg"
 +++
 
 Metta is an operating system.
+
+Read about [scheduling](architecture/scheduling.md) first.

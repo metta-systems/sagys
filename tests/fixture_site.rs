@@ -76,7 +76,19 @@ fn builds_every_page_and_asset_at_its_url() {
         scheduling.contains(r#"<nav><a href="/">Home</a> / <a href="/products/">Products</a> / <a href="/products/metta/">Metta</a> / <a href="/products/metta/architecture/">Architecture</a> / Scheduling</nav>"#),
         "{scheduling}"
     );
+    assert!(
+        scheduling.contains(r#"<img src="/products/metta/logo.svg" alt="Metta logo">"#),
+        "relative images resolve from nested pages: {scheduling}"
+    );
+    assert!(
+        scheduling.contains(r#"<a href="/products/metta/">overview</a>"#),
+        "{scheduling}"
+    );
     let landing = text(&outputs, "products/metta/index.html");
+    assert!(
+        landing.contains(r#"<a href="/products/metta/architecture/scheduling/">scheduling</a>"#),
+        "{landing}"
+    );
     assert!(
         landing.contains(r#"<img src="/products/metta/logo.svg""#),
         "{landing}"

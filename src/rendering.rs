@@ -7,6 +7,7 @@ use {
         config::SiteConfig,
         content::{ContentError, ContentErrors, ContentPage, load_content},
         index::{PageId, SiteIndex},
+        links::{LinkTargets, markdown_options, normalize},
         routing::{ContentRoute, route_output, route_url},
     },
     maudit::{content::render_markdown, route::PageContext},
@@ -18,7 +19,7 @@ use {
         collections::{HashMap, HashSet},
         error::Error,
         fmt::Write,
-        path::{Component, Path, PathBuf},
+        path::{Path, PathBuf},
         sync::Arc,
     },
     time::format_description::well_known::Rfc3339,
@@ -39,6 +40,8 @@ pub struct Site {
     templates: Environment<'static>,
     /// Content assets followed by static files.
     assets: Vec<AssetFile>,
+    /// What Markdown links may point to.
+    link_targets: Arc<LinkTargets>,
 }
 
 impl Site {
@@ -97,16 +100,22 @@ impl Site {
             );
         errors.extend(find_collisions(outputs));
 
+        let link_targets = Arc::new(LinkTargets {
+            pages: pages
+                .iter()
+                .map(|page| {
+                    let source = slash_separated(&page.source);
+                    (source, route_url(page.route_path.as_deref()))
+                })
+                .collect(),
+            assets: assets.iter().map(|asset| asset.output.clone()).collect(),
+        });
         let lookups = TemplateLookups {
-            published_assets: assets.iter().map(|asset| asset.output.clone()).collect(),
-            pages_by_source: pages
+            targets: Arc::clone(&link_targets),
+            summaries_by_source: pages
                 .iter()
                 .zip(&summaries)
-                .map(|(page, summary)| {
-                    let source = slash_separated(&page.source);
-                    let url = route_url(page.route_path.as_deref());
-                    (source, (url, summary.clone()))
-                })
+                .map(|(page, summary)| (slash_separated(&page.source), summary.clone()))
                 .collect(),
             collections: collections
                 .iter()
@@ -149,11 +158,23 @@ impl Site {
             site: site_value(&config),
             templates,
             assets,
+            link_targets,
         })
     }
 
     pub fn assets(&self) -> &[AssetFile] {
         &self.assets
+    }
+
+    /// The source file of each page, by output path.
+    pub fn page_sources(&self) -> HashMap<String, PathBuf> {
+        let pages = self.index.pages().iter();
+        pages
+            .map(|page| {
+                let output = route_output(page.route_path.as_deref());
+                (output, self.content_root.join(&page.source))
+            })
+            .collect()
     }
 
     pub fn into_route(self) -> ContentRoute {
@@ -171,12 +192,23 @@ impl Site {
     fn render_page(
         &self,
         page_id: PageId,
-        ctx: &mut PageContext,
+        _ctx: &mut PageContext,
     ) -> Result<String, Box<dyn Error>> {
         let page = self.index.page(page_id);
         let source_path = self.content_root.join(&page.source);
-        // Rendered here, with the page context, so Maudit can resolve relative images.
-        let content = render_markdown(&page.markdown, None, Some(&source_path), Some(ctx));
+        // Without a page context Maudit leaves `./` images alone, so every relative link and image
+        // goes through our rewriting and gets a stable URL.
+        let (options, link_problems) =
+            markdown_options(Arc::clone(&self.link_targets), &page.source);
+        let content = render_markdown(&page.markdown, Some(&options), Some(&source_path), None);
+        let link_problems = link_problems.lock().expect("not poisoned");
+        if !link_problems.is_empty() {
+            let problems = link_problems
+                .iter()
+                .map(|problem| format!("{}: {problem}", source_path.display()))
+                .collect::<Vec<_>>();
+            return Err(problems.join("\n").into());
+        }
 
         let template = self.templates.get_template(&self.layouts[page_id])?;
         let summaries = |page_ids: &[PageId]| {
@@ -203,10 +235,10 @@ impl Site {
 
 /// What the template helpers look up, built once per site.
 struct TemplateLookups {
-    /// Output paths of published assets.
-    published_assets: HashSet<String>,
-    /// URL and summary of each published page, by `/`-separated source path.
-    pages_by_source: HashMap<String, (String, Value)>,
+    /// Page URLs and asset paths, shared with Markdown link rewriting.
+    targets: Arc<LinkTargets>,
+    /// Summary of each published page, by `/`-separated source path.
+    summaries_by_source: HashMap<String, Value>,
     /// Member summaries of each collection, in collection order.
     collections: HashMap<String, Value>,
 }
@@ -224,7 +256,7 @@ fn template_environment(
     templates.add_function("asset", move |state: &State, path: &str| {
         let template_name = state.name();
         resolve_reference(template_name, path)
-            .filter(|output| asset_lookups.published_assets.contains(output))
+            .filter(|output| asset_lookups.targets.assets.contains(output))
             .map(|output| format!("/{output}"))
             .ok_or_else(|| missing("asset", path, template_name, "is not a published file"))
     });
@@ -234,13 +266,14 @@ fn template_environment(
         // Keep a fragment or query, as in `url("/blog/index.md#latest")`.
         let suffix_start = reference.find(['#', '?']).unwrap_or(reference.len());
         let (path, suffix) = reference.split_at(suffix_start);
-        let (url, _) = find_page(&url_lookups, state.name(), path)?;
-        Ok::<_, minijinja::Error>(format!("{url}{suffix}"))
+        let source = find_page(&url_lookups, state.name(), path)?;
+        Ok::<_, minijinja::Error>(format!("{}{suffix}", url_lookups.targets.pages[&source]))
     });
 
     let page_lookups = Arc::clone(&lookups);
     templates.add_function("page_by_path", move |state: &State, path: &str| {
-        find_page(&page_lookups, state.name(), path).map(|(_, summary)| summary.clone())
+        let source = find_page(&page_lookups, state.name(), path)?;
+        Ok::<_, minijinja::Error>(page_lookups.summaries_by_source[&source].clone())
     });
 
     templates.add_function("collection", move |name: &str| {
@@ -261,14 +294,14 @@ fn template_environment(
     templates
 }
 
-/// The URL and summary of the published page with a source path.
-fn find_page<'lookups>(
-    lookups: &'lookups TemplateLookups,
+/// The `/`-separated source path of a published page referenced from a template.
+fn find_page(
+    lookups: &TemplateLookups,
     template_name: &str,
     path: &str,
-) -> Result<&'lookups (String, Value), minijinja::Error> {
+) -> Result<String, minijinja::Error> {
     resolve_reference(template_name, path)
-        .and_then(|source| lookups.pages_by_source.get(&source))
+        .filter(|source| lookups.targets.pages.contains_key(source))
         .ok_or_else(|| {
             let problem = "is not a published page (drafts are published only under `maudit dev`)";
             missing("page", path, template_name, problem)
@@ -400,24 +433,6 @@ pub fn resolve_layout(
         return Err(format!("layout `{explicit_layout}` does not exist"));
     }
     Ok(slash_separated(&layout))
-}
-
-/// Resolve `.` and `..` lexically; `None` if the path leaves its root.
-fn normalize(path: &Path) -> Option<PathBuf> {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(segment) => normalized.push(segment),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() {
-                    return None;
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    Some(normalized)
 }
 
 /// Template names always use `/`, whatever the platform.

@@ -81,7 +81,7 @@ fn public_assets_are_copied_and_private_files_are_not() {
     assert_eq!(site.output("favicon.ico"), "icon");
     assert!(
         site.output("products/metta/index.html")
-            .contains(r#"src="logo.svg""#)
+            .contains(r#"<img src="/products/metta/logo.svg" alt="logo">"#)
     );
     assert!(site.has_output("products/metta/logo.svg"));
     for private in [
