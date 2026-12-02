@@ -3,7 +3,7 @@
 use {
     crate::{
         aliases::{Redirect, alias_output},
-        assets::{AssetFile, discover_assets, find_collisions},
+        assets::{AssetFile, compile_sass, discover_assets, find_collisions},
         collections::{Pagination, collection_members, paginated_route_path, paginations},
         config::SiteConfig,
         content::{ContentError, ContentErrors, ContentPage, load_content},
@@ -170,9 +170,11 @@ impl Site {
         let content_assets = discover_assets(content_root, true);
         let static_assets = discover_assets(static_dir, false);
         let (assets, mut errors) = match (content_assets, static_assets) {
-            (Ok(mut content_assets), Ok(static_assets)) => {
+            (Ok(mut content_assets), Ok(mut static_assets)) => {
+                let mut errors = compile_sass(&mut content_assets, content_root);
+                errors.extend(compile_sass(&mut static_assets, static_dir));
                 content_assets.extend(static_assets);
-                (content_assets, Vec::new())
+                (content_assets, errors)
             }
             (content_assets, static_assets) => {
                 let errors = [content_assets.err(), static_assets.err()];

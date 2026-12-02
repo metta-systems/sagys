@@ -10,12 +10,23 @@ use {
     walkdir::WalkDir,
 };
 
-/// A file published at the same relative path it has in its source directory.
+/// A file published at the same relative path it has in its source directory; a Sass stylesheet
+/// is published as the `.css` file it compiles to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetFile {
     pub source: PathBuf,
     /// Output-relative path with `/` separators.
     pub output: String,
+    /// What to publish instead of the source bytes: compiled CSS for Sass stylesheets.
+    pub compiled: Option<String>,
+}
+
+impl AssetFile {
+    fn is_sass(&self) -> bool {
+        self.source
+            .extension()
+            .is_some_and(|extension| extension == "scss")
+    }
 }
 
 /// Whether a source-relative path may be published: no part may start with `_` or `.`.
@@ -60,7 +71,15 @@ pub fn discover_assets(root: &Path, skip_markdown: bool) -> Result<Vec<AssetFile
         if !is_public(relative_path) || (skip_markdown && is_markdown) {
             continue;
         }
-        let output = relative_path
+        let is_sass = relative_path
+            .extension()
+            .is_some_and(|extension| extension == "scss");
+        let published_path = if is_sass {
+            relative_path.with_extension("css")
+        } else {
+            relative_path.to_owned()
+        };
+        let output = published_path
             .iter()
             .map(|segment| segment.to_str().expect("public paths are UTF-8"))
             .collect::<Vec<_>>()
@@ -68,6 +87,7 @@ pub fn discover_assets(root: &Path, skip_markdown: bool) -> Result<Vec<AssetFile
         assets.push(AssetFile {
             source: entry.path().to_owned(),
             output,
+            compiled: None,
         });
     }
     Ok(assets)
@@ -112,11 +132,35 @@ pub fn find_collisions<'output>(
 /// Not `fs::copy`: on macOS it clones the file, and under `maudit dev` the watcher then sees a
 /// change to the source of any asset edited since the server started, which reruns the build,
 /// which copies again, in an endless loop.
+/// Compile every Sass stylesheet among `assets` to compressed CSS, reporting every failure.
+///
+/// Imports resolve relative to the importing file and from `load_path`, the root of the tree the
+/// stylesheets come from, so `@use "shared"` finds `_shared.scss` at the root from anywhere.
+pub fn compile_sass(assets: &mut [AssetFile], load_path: &Path) -> Vec<ContentError> {
+    let options = grass::Options::default()
+        .style(grass::OutputStyle::Compressed)
+        .load_path(load_path);
+    let mut errors = Vec::new();
+    for asset in assets.iter_mut().filter(|asset| asset.is_sass()) {
+        match grass::from_path(&asset.source, &options) {
+            Ok(css) => asset.compiled = Some(css),
+            Err(error) => errors.push(ContentError::Page {
+                path: asset.source.clone(),
+                message: format!("cannot compile Sass: {error}"),
+            }),
+        }
+    }
+    errors
+}
+
 pub fn copy_assets(assets: &[AssetFile], output_dir: &Path) -> Result<(), ContentError> {
     for asset in assets {
         let destination = output_dir.join(&asset.output);
         let copied = fs::create_dir_all(destination.parent().expect("outputs have a parent"))
-            .and_then(|()| fs::read(&asset.source))
+            .and_then(|()| match &asset.compiled {
+                Some(compiled) => Ok(compiled.clone().into_bytes()),
+                None => fs::read(&asset.source),
+            })
             .and_then(|bytes| fs::write(&destination, bytes));
         copied.map_err(|error| ContentError::Copy {
             path: asset.source.clone(),
@@ -169,6 +213,52 @@ mod tests {
         );
         let with_markdown = discover_assets(root.path(), false).unwrap();
         assert!(outputs(&with_markdown).contains(&"index.md"));
+    }
+
+    #[test]
+    fn sass_compiles_to_css_at_the_same_path() {
+        let root = tree(&[]);
+        let write = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("_shared.scss", "$accent: #ff6600;");
+        write("products/metta/_local.scss", "$size: 2px;");
+        write(
+            "products/metta/style.scss",
+            "@use \"shared\";\n@use \"local\";\nh1 { color: shared.$accent; border: local.$size solid; }\n",
+        );
+        write("plain.css", "p{}");
+
+        let mut assets = discover_assets(root.path(), true).unwrap();
+        assert_eq!(outputs(&assets), ["plain.css", "products/metta/style.css"]);
+        assert!(compile_sass(&mut assets, root.path()).is_empty());
+        assert_eq!(assets[0].compiled, None);
+        assert_eq!(
+            assets[1].compiled.as_deref(),
+            Some("h1{color:#f60;border:2px solid}")
+        );
+
+        let output = TempDir::new().unwrap();
+        copy_assets(&assets, output.path()).unwrap();
+        let css = fs::read_to_string(output.path().join("products/metta/style.css")).unwrap();
+        assert_eq!(css, "h1{color:#f60;border:2px solid}");
+        assert!(!output.path().join("products/metta/style.scss").exists());
+    }
+
+    #[test]
+    fn sass_errors_name_the_file() {
+        let root = tree(&[]);
+        fs::write(root.path().join("broken.scss"), "h1 { color: $missing; }").unwrap();
+        let mut assets = discover_assets(root.path(), true).unwrap();
+        let errors = compile_sass(&mut assets, root.path());
+        let message = errors[0].to_string();
+        assert!(
+            message.contains("broken.scss: cannot compile Sass"),
+            "{message}"
+        );
+        assert!(message.contains("Undefined variable"), "{message}");
     }
 
     #[test]

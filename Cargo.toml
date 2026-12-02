@@ -7,6 +7,7 @@ edition = "2024"
 license = "BlueOak-1.0.0"
 
 [dependencies]
+grass = { version = "0.13", default-features = false, features = ["random"] }
 kdl = { version = "6", default-features = false, features = ["span"] }
 maudit = "0.12"
 minijinja = "3"
