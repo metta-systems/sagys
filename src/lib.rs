@@ -63,6 +63,7 @@ pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), 
     let redirects = site.redirects().to_vec();
     let generated_files = site.generated_files().to_vec();
     let sources = site.output_sources();
+    let render_errors = site.render_errors();
     let staging = publish::staging_dir(&options.cache_dir);
     // An empty path never exists, which turns Maudit's own static copying off.
     options.static_dir = PathBuf::new();
@@ -81,6 +82,9 @@ pub fn build_site(project_root: &Path, mut options: BuildOptions) -> Result<(), 
         options,
     )
     .map_err(|error| unchanged(&error))?;
+    if let Some(errors) = render_errors.report() {
+        return Err(unchanged(&errors).into());
+    }
     assets::copy_assets(&assets, &staging)?;
     aliases::write_redirects(&redirects, &staging)?;
     for generated in &generated_files {

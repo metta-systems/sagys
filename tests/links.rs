@@ -183,3 +183,24 @@ fn links_to_drafts_fail_outside_dev() {
         "{error}"
     );
 }
+
+#[test]
+fn broken_links_of_every_page_are_reported_together() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ content }}"),
+        ("index.md", &page("Home", "", "[first](gone.md)")),
+        ("a/one.md", &page("One", "", "[second](lost.md)")),
+        ("b/two.md", &page("Two", "", "![third](missing.png)")),
+    ]);
+    let error = site.build().unwrap_err();
+
+    for problem in [
+        "link `gone.md` points to `gone.md`",
+        "link `lost.md` points to `a/lost.md`",
+        "link `missing.png` points to `b/missing.png`",
+    ] {
+        assert!(error.contains(problem), "{problem}\n{error}");
+    }
+    // Reported while loading, before anything is rendered.
+    assert!(!site.root.path().join("cache/staging").exists(), "{error}");
+}

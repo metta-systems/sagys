@@ -60,7 +60,7 @@ impl CodeBlockRenderer for MermaidRenderer {
 }
 
 /// A page's rendered Markdown.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RenderedMarkdown {
     pub html: String,
     /// The languages of the page's code blocks, so layouts can load scripts such as `mermaid.js`

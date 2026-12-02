@@ -10,7 +10,9 @@ use {
         feeds::{FeedChannel, FeedEntry, GeneratedFile, absolute_url, atom, rss},
         index::{PageId, SiteIndex},
         links::{LinkTargets, normalize},
-        markdown::{CodeBlockRenderers, Highlighter, MermaidRenderer, render_markdown},
+        markdown::{
+            CodeBlockRenderers, Highlighter, MermaidRenderer, RenderedMarkdown, render_markdown,
+        },
         routing::{ContentRoute, route_output, route_url},
         search::{SearchDocument, plain_text, search_index},
         sitemap::{SitemapEntry, sitemap},
@@ -26,7 +28,7 @@ use {
         error::Error,
         fmt::Write,
         path::{Path, PathBuf},
-        sync::Arc,
+        sync::{Arc, Mutex, PoisonError},
     },
     time::format_description::well_known::Rfc3339,
 };
@@ -74,10 +76,30 @@ pub struct Site {
     redirects: Vec<Redirect>,
     /// RSS and Atom feeds of collections, and the sitemap.
     generated_files: Vec<GeneratedFile>,
-    /// What Markdown links may point to.
-    link_targets: Arc<LinkTargets>,
-    /// How code blocks are rendered, by language.
-    code_blocks: CodeBlockRenderers,
+    /// Each page's Markdown as HTML, by page id.
+    rendered_markdown: Vec<RenderedMarkdown>,
+    /// Errors of the render pass, collected so that one failing page does not hide the others.
+    render_errors: RenderErrors,
+}
+
+/// Errors raised while Maudit renders pages. Failing pages render as empty, so Maudit renders every
+/// page and the build reports all errors afterwards.
+#[derive(Debug, Clone, Default)]
+pub struct RenderErrors(Arc<Mutex<Vec<String>>>);
+
+impl RenderErrors {
+    fn push(&self, message: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(message);
+    }
+
+    /// All errors so far, joined by newlines, or `None` if there were none.
+    pub fn report(&self) -> Option<String> {
+        let errors = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (!errors.is_empty()).then(|| errors.join("\n"))
+    }
 }
 
 impl Site {
@@ -325,6 +347,21 @@ impl Site {
             assets: assets.iter().map(|asset| asset.output.clone()).collect(),
             base_path: base_path.clone(),
         });
+        // Render all Markdown now, so every broken link on every page is reported in one go.
+        let mut rendered_markdown = Vec::with_capacity(pages.len());
+        for page in pages {
+            let page_directory = page.source.parent().unwrap_or(Path::new(""));
+            match render_markdown(&page.markdown, page_directory, &link_targets, &code_blocks) {
+                Ok(rendered) => rendered_markdown.push(rendered),
+                Err(problems) => {
+                    errors.extend(problems.into_iter().map(|message| ContentError::Page {
+                        path: content_root.join(&page.source),
+                        message,
+                    }));
+                    rendered_markdown.push(RenderedMarkdown::default());
+                }
+            }
+        }
         let lookups = TemplateLookups {
             targets: Arc::clone(&link_targets),
             summaries_by_source: pages
@@ -415,8 +452,8 @@ impl Site {
             assets,
             redirects,
             generated_files,
-            link_targets,
-            code_blocks,
+            rendered_markdown,
+            render_errors: RenderErrors::default(),
         })
     }
 
@@ -463,6 +500,12 @@ impl Site {
         }
     }
 
+    /// Where the route built by [`Site::into_route`] collects its render errors; check it after
+    /// Maudit has rendered.
+    pub fn render_errors(&self) -> RenderErrors {
+        self.render_errors.clone()
+    }
+
     pub fn into_route(self) -> ContentRoute {
         let plan = self.plan();
         let route_paths = self
@@ -470,9 +513,8 @@ impl Site {
             .iter()
             .map(|&target| plan.route_path(target))
             .collect();
-        ContentRoute::new(
-            route_paths,
-            move |target_index, _ctx: &mut PageContext| match self.targets[target_index] {
+        ContentRoute::new(route_paths, move |target_index, _ctx: &mut PageContext| {
+            let rendered = match self.targets[target_index] {
                 RenderTarget::Page(page_id) => self.render_page(page_id, 1),
                 RenderTarget::LaterPage { pagination, number } => {
                     self.render_page(self.paginations[pagination].hub, number)
@@ -481,8 +523,12 @@ impl Site {
                 RenderTarget::TaxonomyTerm { taxonomy, term } => {
                     self.render_taxonomy(taxonomy, Some(term))
                 }
-            },
-        )
+            };
+            Ok(rendered.unwrap_or_else(|error| {
+                self.render_errors.push(error.to_string());
+                String::new()
+            }))
+        })
     }
 
     /// A taxonomy's list page (`term` is `None`) or one term's page.
@@ -570,21 +616,7 @@ impl Site {
     fn render_page(&self, page_id: PageId, number: usize) -> Result<String, Box<dyn Error>> {
         let page = self.index.page(page_id);
         let source_path = self.content_root.join(&page.source);
-        let page_directory = page.source.parent().unwrap_or(Path::new(""));
-        let rendered = render_markdown(
-            &page.markdown,
-            page_directory,
-            &self.link_targets,
-            &self.code_blocks,
-        )
-        .map_err(|problems| {
-            let problems = problems
-                .iter()
-                .map(|problem| format!("{}: {problem}", source_path.display()))
-                .collect::<Vec<_>>();
-            problems.join("\n")
-        })?;
-
+        let rendered = &self.rendered_markdown[page_id];
         let template = self.templates.get_template(&self.layouts[page_id])?;
         let summaries = |page_ids: &[PageId]| {
             let summaries = page_ids
@@ -610,8 +642,8 @@ impl Site {
             site => self.site.clone(),
             page => page_summary,
             paginator => pagination.map(|pagination| self.paginator(pagination, number)),
-            content => Value::from_safe_string(rendered.html),
-            code_languages => Value::from_iter(rendered.code_languages),
+            content => Value::from_safe_string(rendered.html.clone()),
+            code_languages => Value::from_iter(rendered.code_languages.iter().cloned()),
             parent => self.index.parent(page_id).map(|parent| self.summaries[parent].clone()),
             children => summaries(self.index.children(page_id)),
             ancestors => summaries(&self.index.ancestors(page_id)),

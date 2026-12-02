@@ -88,6 +88,31 @@ fn undefined_template_values_fail_the_build() {
 }
 
 #[test]
+fn template_errors_of_every_page_are_reported_together() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ page.title }}"),
+        ("index.md", &page("Home", "", "")),
+        ("a/_layout.html", "{{ page.subtitle }}"),
+        ("a/one.md", &page("One", "", "")),
+        ("b/_layout.html", "{{ page.tagline }}"),
+        ("b/two.md", &page("Two", "", "")),
+    ]);
+    let error = site.build().unwrap_err();
+
+    let separator = std::path::MAIN_SEPARATOR;
+    for (page, value) in [
+        ("a{separator}one.md", "subtitle"),
+        ("b{separator}two.md", "tagline"),
+    ] {
+        let page = page.replace("{separator}", &separator.to_string());
+        assert!(error.contains(&page), "{page}\n{error}");
+        assert!(error.contains(value), "{value}\n{error}");
+    }
+    assert!(error.contains("dist is unchanged"), "{error}");
+    assert!(!site.has_output("index.html"), "{error}");
+}
+
+#[test]
 fn layout_problems_are_reported_before_building() {
     let site = Site::new(&[
         ("_layout.html", "line one\n{% if %}"),
