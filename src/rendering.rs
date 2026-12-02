@@ -344,7 +344,13 @@ impl Site {
                     (source, page_url(page))
                 })
                 .collect(),
-            assets: assets.iter().map(|asset| asset.output.clone()).collect(),
+            // Generated files (feeds, the sitemap, the highlighting stylesheet, the search index)
+            // are published files too, so `asset()` and Markdown links reach them.
+            assets: assets
+                .iter()
+                .map(|asset| asset.output.clone())
+                .chain(generated_files.iter().map(|generated| generated.output.clone()))
+                .collect(),
             base_path: base_path.clone(),
         });
         // Render all Markdown now, so every broken link on every page is reported in one go.

@@ -175,3 +175,31 @@ fn maudit_include_style_leaks_into_later_pages() {
     let unrelated = fs::read_to_string(site.path().join("dist/unrelated/index.html")).unwrap();
     assert!(unrelated.contains("stylesheet"), "{unrelated}");
 }
+
+#[test]
+fn asset_and_markdown_links_reach_generated_files() {
+    let site = Site::new(&[
+        (
+            "site.kdl",
+            "site { title \"Site\"; base-url \"https://example.com/sub/\"; }\n\
+             collection \"blog\" { path \"blog\"; rss \"blog/rss.xml\"; }\n\
+             highlight { theme \"github-light\"; stylesheet \"code.css\"; }",
+        ),
+        (
+            "_layout.html",
+            r#"<link rel="stylesheet" href="{{ asset("/code.css") }}"><a href="{{ asset("/sitemap.xml") }}">map</a>{{ content }}"#,
+        ),
+        ("index.md", &page("Home", "", "[Feed](blog/rss.xml)")),
+        ("blog/index.md", &page("Blog", "", "")),
+    ]);
+    site.build().unwrap();
+
+    let html = site.output("index.html");
+    for expected in [
+        r#"href="/sub/code.css""#,
+        r#"href="/sub/sitemap.xml""#,
+        r#"href="/sub/blog/rss.xml""#,
+    ] {
+        assert!(html.contains(expected), "{expected} in {html}");
+    }
+}
