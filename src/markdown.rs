@@ -4,7 +4,9 @@
 use {
     crate::links::{LinkTargets, escape, resolve_link},
     giallo::{HighlightOptions, HtmlRenderer, Registry, ThemeVariant, parse_markdown_fence},
-    pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html},
+    pulldown_cmark::{
+        CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html,
+    },
     std::{
         collections::{BTreeSet, HashMap, HashSet},
         path::Path,
@@ -63,9 +65,48 @@ impl CodeBlockRenderer for MermaidRenderer {
 /// to where the summary ends.
 pub const CONTINUE_READING_ID: &str = "continue-reading";
 
+/// One heading in a page's table of contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TocEntry {
+    /// 1 for `#`, up to 6.
+    pub level: u8,
+    /// The heading's `id`.
+    pub id: String,
+    /// The heading's plain text.
+    pub title: String,
+    /// Headings nested below this one.
+    pub children: Vec<TocEntry>,
+}
+
+/// Nest headings into a tree, as Zola does: a heading belongs below the nearest earlier heading of
+/// a higher level (smaller number), or at the top when there is none.
+fn nest_headings(headings: Vec<(u8, String, String)>) -> Vec<TocEntry> {
+    fn insert(entries: &mut Vec<TocEntry>, entry: TocEntry) {
+        match entries.last_mut() {
+            Some(last) if last.level < entry.level => insert(&mut last.children, entry),
+            _ => entries.push(entry),
+        }
+    }
+    let mut toc = Vec::new();
+    for (level, id, title) in headings {
+        insert(
+            &mut toc,
+            TocEntry {
+                level,
+                id,
+                title,
+                children: Vec::new(),
+            },
+        );
+    }
+    toc
+}
+
 /// A page's rendered Markdown.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RenderedMarkdown {
+    /// The page's headings as a tree, for tables of contents.
+    pub toc: Vec<TocEntry>,
     pub html: String,
     /// The page's excerpt: the HTML before its first `<!-- more -->` line or, without one, up to the
     /// end of its first top-level paragraph when more content follows it. `None` otherwise.
@@ -172,6 +213,8 @@ pub fn render_markdown(
     let mut output: Vec<Event> = Vec::with_capacity(events.len());
     let mut used_ids = HashSet::new();
     let mut code_languages = BTreeSet::new();
+    // Every heading as (level, id, plain text), in order.
+    let mut headings = Vec::new();
     // Where the summary ends in `output`: the start of the first marker's HTML block.
     let mut summary_end = None;
     let mut index = 0;
@@ -193,11 +236,13 @@ pub fn render_markdown(
                 classes,
                 attrs,
             }) => {
+                let title = heading_text(&events[index + 1..]);
                 let id = match id {
                     Some(id) => id.to_string(),
-                    None => unique_id(&heading_text(&events[index + 1..]), &mut used_ids),
+                    None => unique_id(&title, &mut used_ids),
                 };
                 used_ids.insert(id.clone());
+                headings.push((heading_level(*level), id.clone(), title));
                 output.push(Event::Start(Tag::Heading {
                     level: *level,
                     id: Some(id.into()),
@@ -291,6 +336,7 @@ pub fn render_markdown(
     let mut html_output = String::new();
     html::push_html(&mut html_output, output.into_iter());
     Ok(RenderedMarkdown {
+        toc: nest_headings(headings),
         html: html_output,
         summary,
         code_languages,
@@ -323,6 +369,17 @@ fn is_summary_marker(html: &str) -> bool {
         .strip_prefix("<!--")
         .and_then(|rest| rest.strip_suffix("-->"))
         .is_some_and(|inner| inner.trim() == "more")
+}
+
+fn heading_level(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
 }
 
 /// The plain text of a heading, from the events after its start up to its end.
@@ -450,6 +507,48 @@ mod tests {
         // An explicit marker always makes a summary, even with nothing after it.
         let rendered = render_with("Teaser.\n\n<!-- more -->", &CodeBlockRenderers::default());
         assert_eq!(rendered.summary.as_deref(), Some("<p>Teaser.</p>\n"));
+    }
+
+    #[test]
+    fn headings_nest_into_a_table_of_contents() {
+        let rendered = render_with(
+            "### Preface\n\n## Setup\n\n### Wiring\n\n#### Pins\n\n### The `gdb` tool\n\n## Usage {#use}\n\n# Appendix",
+            &CodeBlockRenderers::default(),
+        );
+        let outline: Vec<String> = {
+            fn walk(entries: &[TocEntry], depth: usize, lines: &mut Vec<String>) {
+                for entry in entries {
+                    lines.push(format!(
+                        "{}{} {} #{}",
+                        "  ".repeat(depth),
+                        entry.level,
+                        entry.title,
+                        entry.id
+                    ));
+                    walk(&entry.children, depth + 1, lines);
+                }
+            }
+            let mut lines = Vec::new();
+            walk(&rendered.toc, 0, &mut lines);
+            lines
+        };
+        assert_eq!(
+            outline,
+            [
+                "3 Preface #preface",
+                "2 Setup #setup",
+                "  3 Wiring #wiring",
+                "    4 Pins #pins",
+                "  3 The gdb tool #the-gdb-tool",
+                "2 Usage #use",
+                "1 Appendix #appendix",
+            ]
+        );
+        assert!(
+            render_with("No headings.", &CodeBlockRenderers::default())
+                .toc
+                .is_empty()
+        );
     }
 
     #[test]

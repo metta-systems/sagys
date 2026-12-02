@@ -14,7 +14,8 @@ use {
         index::{PageId, SiteIndex},
         links::{LinkTargets, normalize},
         markdown::{
-            CodeBlockRenderers, Highlighter, MermaidRenderer, RenderedMarkdown, render_markdown,
+            CodeBlockRenderers, Highlighter, MermaidRenderer, RenderedMarkdown, TocEntry,
+            render_markdown,
         },
         routing::{ContentRoute, route_output, route_url},
         search::{SearchDocument, plain_text, search_index},
@@ -355,10 +356,7 @@ impl Site {
         let summaries: Vec<_> = pages
             .iter()
             .zip(&rendered_markdown)
-            .map(|(page, rendered)| {
-                let summary = rendered.summary.as_deref();
-                page_value(page, &page_url(page), &taxonomy_names, summary)
-            })
+            .map(|(page, rendered)| page_value(page, &page_url(page), &taxonomy_names, rendered))
             .collect();
         let term_values: Vec<Vec<Value>> = taxonomies
             .iter()
@@ -671,7 +669,7 @@ impl Site {
                 page,
                 &self.numbered_url(page_id, number),
                 &self.taxonomy_names,
-                self.rendered_markdown[page_id].summary.as_deref(),
+                &self.rendered_markdown[page_id],
             )
         };
         let page_context = context! {
@@ -1012,6 +1010,7 @@ fn generated_page_value(title: Value, url: Value, taxonomy_names: &[String]) -> 
         ("draft", Value::from(false)),
         ("extra", Value::from_pairs(Vec::<(String, Value)>::new())),
         ("summary", Value::from(())),
+        ("toc", Value::from(Vec::<Value>::new())),
         ("url", url),
         ("source", Value::from(())),
     ];
@@ -1024,7 +1023,7 @@ fn page_value(
     page: &ContentPage,
     url: &str,
     taxonomy_names: &[String],
-    summary: Option<&str>,
+    rendered: &RenderedMarkdown,
 ) -> Value {
     let metadata = &page.metadata;
     let timestamp = |timestamp: Option<time::OffsetDateTime>| {
@@ -1039,7 +1038,8 @@ fn page_value(
         ("tags", Value::from(metadata.tags.clone())),
         ("draft", Value::from(metadata.draft)),
         ("extra", Value::from_pairs(metadata.extra.clone())),
-        ("summary", summary_value(summary, url)),
+        ("summary", summary_value(rendered.summary.as_deref(), url)),
+        ("toc", toc_value(&rendered.toc, url)),
         ("url", Value::from(url)),
         (
             "source",
@@ -1064,6 +1064,21 @@ fn with_taxonomy_fields(
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value));
     Value::from_pairs(fields.chain(taxonomy_fields).collect::<Vec<_>>())
+}
+
+/// A table of contents for templates, in Zola's shape: each heading has `level`, `id`, `title`,
+/// `permalink` (the page URL with the heading's fragment) and `children`.
+fn toc_value(entries: &[TocEntry], page_url: &str) -> Value {
+    let entries = entries.iter().map(|entry| {
+        context! {
+            level => entry.level,
+            id => entry.id.clone(),
+            title => entry.title.clone(),
+            permalink => format!("{page_url}#{}", entry.id),
+            children => toc_value(&entry.children, page_url),
+        }
+    });
+    Value::from(entries.collect::<Vec<_>>())
 }
 
 /// A page's excerpt for templates, as trusted HTML. It is shown on other pages too, such as a

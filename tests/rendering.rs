@@ -292,3 +292,41 @@ fn page_summaries_are_excerpts_for_listings() {
     assert!(!listing.contains("More."), "{listing}");
     assert!(listing.ends_with("[Short: none]"), "{listing}");
 }
+
+#[test]
+fn layouts_can_render_a_table_of_contents() {
+    let site = Site::new(&[
+        (
+            "_layout.html",
+            concat!(
+                "{% if page.toc %}<nav>{% for h in page.toc %}<a href=\"{{ h.permalink }}\">{{ h.title }}</a>",
+                "{% for sub in h.children %}[<a href=\"{{ sub.permalink }}\">{{ sub.level }}:{{ sub.title }}</a>]{% endfor %}",
+                "{% endfor %}</nav>{% endif %}{{ content }}"
+            ),
+        ),
+        ("index.md", &page("Home", "", "No headings here.")),
+        (
+            "docs/guide.md",
+            &page(
+                "Guide",
+                "",
+                "## Install\n\nText.\n\n### From *source*\n\nMore.\n\n## Use",
+            ),
+        ),
+    ]);
+    site.build().unwrap();
+
+    let guide = site.output("docs/guide/index.html");
+    assert!(
+        guide.starts_with(concat!(
+            r#"<nav><a href="/docs/guide/#install">Install</a>"#,
+            r#"[<a href="/docs/guide/#from-source">3:From source</a>]"#,
+            r#"<a href="/docs/guide/#use">Use</a></nav>"#,
+        )),
+        "{guide}"
+    );
+    assert!(
+        !site.output("index.html").contains("<nav>"),
+        "an empty toc is falsy"
+    );
+}
