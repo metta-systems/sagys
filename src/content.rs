@@ -230,14 +230,14 @@ mod tests {
 
         let loaded: Vec<_> = pages
             .iter()
-            .map(|page| (page.source.to_str().unwrap(), page.route_path.as_deref()))
+            .map(|page| (page.source.as_path(), page.route_path.as_deref()))
             .collect();
         assert_eq!(
             loaded,
             [
-                ("index.md", None),
-                ("products/index.md", Some("products")),
-                ("products/metta/index.md", Some("products/metta")),
+                (Path::new("index.md"), None),
+                (Path::new("products/index.md"), Some("products")),
+                (Path::new("products/metta/index.md"), Some("products/metta")),
             ]
         );
         assert!(pages.iter().all(|page| page.markdown == "Body"));
@@ -255,11 +255,17 @@ mod tests {
         let lines: Vec<_> = report.lines().collect();
         assert_eq!(lines.len(), 2, "{report}");
         assert!(
-            lines[0].contains("bare.md:1:1: missing frontmatter"),
+            lines[0].starts_with(&format!(
+                "{}:1:1: missing frontmatter",
+                root.path().join("bare.md").display()
+            )),
             "{report}"
         );
         assert!(
-            lines[1].contains("nested/typo.md:3:3: `wieght`"),
+            lines[1].starts_with(&format!(
+                "{}:3:3: `wieght`",
+                root.path().join("nested").join("typo.md").display()
+            )),
             "{report}"
         );
     }
