@@ -7,6 +7,7 @@ use {
         fs,
         path::{Component, Path, PathBuf},
     },
+    unicode_normalization::UnicodeNormalization,
     walkdir::WalkDir,
 };
 
@@ -127,8 +128,9 @@ pub fn is_portable_segment(segment: &str) -> bool {
 /// Report every pair of sources that would write the same output path, or a file where another
 /// output needs a directory.
 ///
-/// Outputs are compared ignoring letter case, so a site that builds on a case-sensitive file
-/// system cannot silently overwrite its own files when built on a case-insensitive one.
+/// Outputs are compared ignoring letter case and Unicode normalization (`é` composed or as `e`
+/// plus a combining accent), so a site that builds on Linux cannot silently overwrite its own
+/// files when built on macOS or Windows, whose file systems treat such names as one.
 pub fn find_collisions<'output>(
     outputs: impl IntoIterator<Item = (&'output str, &'output Path)>,
 ) -> Vec<ContentError> {
@@ -144,7 +146,7 @@ pub fn find_collisions<'output>(
                 second: second.to_owned(),
             }
         } else {
-            ContentError::CaseCollision {
+            ContentError::SpellingCollision {
                 first_output: first_output.to_owned(),
                 second_output: second_output.to_owned(),
                 first: first.to_owned(),
@@ -154,7 +156,7 @@ pub fn find_collisions<'output>(
     };
 
     for (output, source) in outputs {
-        let folded_output = output.to_lowercase();
+        let folded_output = folded(output);
         if let Some(&(first_output, first)) = files.get(&folded_output) {
             collision(first_output, output, first, source);
         } else {
@@ -165,7 +167,7 @@ pub fn find_collisions<'output>(
         }
         for (separator, _) in output.match_indices('/') {
             let directory = &output[..separator];
-            let folded_directory = directory.to_lowercase();
+            let folded_directory = folded(directory);
             if let Some(&(first_output, first)) = files.get(&folded_directory) {
                 collision(first_output, directory, first, source);
             }
@@ -175,6 +177,12 @@ pub fn find_collisions<'output>(
         }
     }
     errors
+}
+
+/// The spelling file systems that ignore case and normalization see: lowercase, then NFC, since
+/// lowercasing can leave a decomposed sequence behind.
+fn folded(path: &str) -> String {
+    path.to_lowercase().nfc().collect()
 }
 
 /// Copy assets by reading and writing their bytes.
@@ -369,8 +377,9 @@ mod tests {
         assert_eq!(
             collided(&[("About/index.html", first), ("about/index.html", second)]),
             [
-                "`About/index.html` and `about/index.html` differ only in letter case and are \
-                 the same file on case-insensitive file systems; produced by first and second"
+                "`About/index.html` and `about/index.html` differ only in letter case or \
+                 Unicode normalization and are the same file on case-insensitive file systems; \
+                 produced by first and second"
             ]
         );
         assert_eq!(
@@ -384,6 +393,23 @@ mod tests {
         );
         assert_eq!(
             collided(&[("blog/index.html", first), ("BLOG", second)]).len(),
+            1
+        );
+        // Composed `é` (U+00E9) and `e` plus a combining acute accent (U+0301), also with case.
+        assert_eq!(
+            collided(&[("caf\u{e9}.html", first), ("cafe\u{301}.html", second)]).len(),
+            1
+        );
+        assert_eq!(
+            collided(&[
+                ("CAFE\u{301}/index.html", first),
+                ("caf\u{e9}/index.html", second)
+            ])
+            .len(),
+            1
+        );
+        assert_eq!(
+            collided(&[("caf\u{e9}", first), ("cafe\u{301}/index.html", second)]).len(),
             1
         );
         // Directories that differ in case merge into one, which is no collision.
