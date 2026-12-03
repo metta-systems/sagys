@@ -20,7 +20,7 @@ use {
             CodeBlockRenderers, Highlighter, MermaidRenderer, RenderedMarkdown, TocEntry,
             render_markdown,
         },
-        routing::{ContentRoute, route_output, route_url},
+        routing::{ContentRoute, escape_url_syntax, route_output, route_url},
         search::{SearchDocument, plain_text, search_index},
         sitemap::{SitemapEntry, sitemap},
         taxonomies::{Taxonomy, build_taxonomies},
@@ -923,7 +923,10 @@ fn collection_feeds(
                 base_url,
                 &hub.map_or_else(|| format!("{base_path}/"), page_url),
             ),
-            self_url: absolute_url(base_url, &format!("{base_path}/{output}")),
+            self_url: absolute_url(
+                base_url,
+                &format!("{base_path}/{}", escape_url_syntax(output)),
+            ),
         };
         if let Some(output) = &collection.rss {
             let contents = rss(&channel(output), &entries);
@@ -1005,7 +1008,10 @@ fn template_environment(
         let template_name = state.name();
         resolve_reference(template_name, path)
             .filter(|output| asset_lookups.targets.assets.contains(output))
-            .map(|output| format!("{}/{output}", asset_lookups.targets.base_path))
+            .map(|output| {
+                let output = escape_url_syntax(&output);
+                format!("{}/{output}", asset_lookups.targets.base_path)
+            })
             .ok_or_else(|| missing("asset", path, template_name, "is not a published file"))
     });
 
@@ -1240,7 +1246,7 @@ fn site_value(config: &SiteConfig) -> Value {
     let feed_url = |output: &Option<String>| {
         output
             .as_ref()
-            .map(|output| format!("{base_path}/{output}"))
+            .map(|output| format!("{base_path}/{}", escape_url_syntax(output)))
     };
     let feeds: Vec<_> = config
         .collections

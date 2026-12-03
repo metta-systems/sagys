@@ -62,15 +62,27 @@ impl Route<ContentParams, usize> for ContentRoute {
 
 /// The output file Maudit writes for a route path, relative to the output directory.
 pub fn route_output(route_path: Option<&str>) -> String {
-    format!("{}index.html", &route_url(route_path)[1..])
+    match route_path {
+        Some(path) => format!("{path}/index.html"),
+        None => "index.html".to_owned(),
+    }
 }
 
-/// The URL Maudit emits for a route path.
+/// The URL of a route path, with URL syntax in it escaped.
 pub fn route_url(route_path: Option<&str>) -> String {
     match route_path {
-        Some(path) => format!("/{path}/"),
+        Some(path) => format!("/{}/", escape_url_syntax(path)),
         None => "/".to_owned(),
     }
+}
+
+/// A file path as a URL path: `%`, `#` and `?` are escaped, as they would otherwise start an
+/// escape, a fragment or a query. Everything else stays literal, as site URLs are kept readable
+/// (`/notes/привет/`) and only percent-encoded where a full URL is written, as in feeds.
+pub fn escape_url_syntax(path: &str) -> String {
+    path.replace('%', "%25")
+        .replace('#', "%23")
+        .replace('?', "%3F")
 }
 
 /// Map a content-relative Markdown path to its route path.
@@ -145,6 +157,20 @@ mod tests {
 
     fn public(path: &str) -> Option<Option<String>> {
         Some(Some(path.to_owned()))
+    }
+
+    #[test]
+    fn urls_escape_url_syntax_but_output_files_do_not() {
+        assert_eq!(route_url(None), "/");
+        assert_eq!(route_output(None), "index.html");
+        assert_eq!(route_url(Some("tags/c#")), "/tags/c%23/");
+        assert_eq!(route_output(Some("tags/c#")), "tags/c#/index.html");
+        assert_eq!(route_url(Some("100%")), "/100%25/");
+        assert_eq!(route_url(Some("a?b")), "/a%3Fb/");
+        // `%` is escaped first, so the escapes it adds are not escaped again.
+        assert_eq!(escape_url_syntax("%23#"), "%2523%23");
+        assert_eq!(route_url(Some("notes/привет")), "/notes/привет/");
+        assert_eq!(route_url(Some("a b")), "/a b/");
     }
 
     #[test]
