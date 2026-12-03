@@ -2,7 +2,7 @@
 
 use {
     crate::{
-        assets::{is_public, is_public_site_path},
+        assets::is_public_site_path,
         content::ContentError,
         kdl_fields::{
             SourceError, integer, line_and_column, node_error, string, strings, syntax_error,
@@ -350,7 +350,8 @@ fn parse_taxonomy(node: &KdlNode) -> Result<TaxonomyConfig, SourceError> {
         [entry] if entry.name().is_none() => entry.value().as_string(),
         _ => None,
     }
-    .filter(|name| is_public(Path::new(name)) && !name.contains(['/', '\\']))
+    // One portable segment: the name is the default directory of the taxonomy's pages.
+    .filter(|name| !name.contains('/') && is_public_site_path(name))
     .ok_or_else(|| {
         node_error(
             node,
@@ -566,6 +567,15 @@ collection "notes" {
         assert!(message("taxonomy").contains("exactly one name"));
         assert!(message("taxonomy \"a/b\"").contains("valid directory name"));
         assert!(message("taxonomy \"_tags\"").contains("valid directory name"));
+        for name in ["aux", "NUL", "tags.", "old*", "a:b"] {
+            let error = message(&format!("taxonomy \"{name}\""));
+            assert!(error.contains("valid directory name"), "{name:?}: {error}");
+            let error = message(&format!("taxonomy \"tags\" {{ path \"{name}\"; }}"));
+            assert!(
+                error.contains("relative directory path"),
+                "{name:?}: {error}"
+            );
+        }
         assert!(
             message("taxonomy \"tags\"\ntaxonomy \"tags\"")
                 .contains("`tags` is defined more than once")

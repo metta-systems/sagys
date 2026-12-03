@@ -2,6 +2,7 @@
 
 use {
     crate::{
+        assets::is_public_site_path,
         config::SiteConfig,
         content::{ContentError, ContentPage},
         index::{PageId, SiteIndex},
@@ -116,14 +117,12 @@ fn page_terms(page: &ContentPage, taxonomy: &str) -> Result<Vec<String>, String>
             .unwrap_or_default()
     };
     for term in &terms {
-        let is_segment = !term.is_empty()
-            && !term.contains(['/', '\\'])
-            && !term.starts_with(['.', '_'])
-            && term.trim() == term;
+        let is_segment = !term.contains('/') && is_public_site_path(term) && term.trim() == term;
         if !is_segment {
             return Err(format!(
                 "`{taxonomy}` term {term:?} must work as one URL segment: no slashes, no \
-                 surrounding spaces, not starting with `.` or `_`"
+                 surrounding spaces, not starting with `.` or `_`, and a name Windows can store \
+                 (no `<>:\"|?*`, no trailing `.`, not a device name such as `aux`)"
             ));
         }
     }
@@ -284,7 +283,10 @@ mod tests {
 
     #[test]
     fn rejects_unusable_terms() {
-        for term in ["", "a/b", ".hidden", "_private", " padded"] {
+        for term in [
+            "", "a/b", ".hidden", "_private", " padded", "a\\b", "aux", "Con", "old*", "c++?",
+            "v1.",
+        ] {
             let index = SiteIndex::build(vec![page("index.md", &[term], None)], false).unwrap();
             let errors = build_taxonomies(&config(&["tags"]), &index).unwrap_err();
             assert!(

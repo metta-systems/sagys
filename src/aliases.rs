@@ -30,7 +30,9 @@ pub fn alias_output(alias: &str) -> Result<String, String> {
     if !is_valid {
         return Err(
             "must be a site path such as \"/old-path/\" or \"/2019/post.html\": not the root, \
-             no query, fragment, scheme or `..`, no parts starting with `.` or `_`"
+             no query, fragment, scheme or `..`, no parts starting with `.` or `_`, \
+             and only names Windows can store (no `<>:\"|*`, no trailing `.`, no device \
+             names such as `aux`)"
                 .to_owned(),
         );
     }
@@ -107,6 +109,10 @@ mod tests {
             "/old/#top",
             "https://example.com/old/",
             "a\\b",
+            "/aux/",
+            "/old*/",
+            "/name./",
+            "/blog/con.html",
         ] {
             assert!(alias_output(alias).is_err(), "{alias:?}");
         }
