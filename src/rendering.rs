@@ -1311,10 +1311,8 @@ fn page_value(
         ),
         ("toc", toc_value(&rendered.toc, url)),
         ("url", Value::from(url)),
-        (
-            "source",
-            Value::from(page.source.to_string_lossy().into_owned()),
-        ),
+        // `/`-separated on every platform, like the template names templates compare it with.
+        ("source", Value::from(slash_separated(&page.source))),
     ];
     with_taxonomy_fields(fields, taxonomy_names, |name| {
         metadata.terms.get(name).cloned().unwrap_or_default()

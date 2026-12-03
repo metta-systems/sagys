@@ -55,6 +55,24 @@ fn pages_render_through_their_nearest_or_chosen_layout() {
     assert!(!site.has_output("products/metta/_landing.html"));
 }
 
+/// `page.source` uses `/` on every platform, so templates can compare and split it portably; CI
+/// runs this on Windows, where the native separator is `\`.
+#[test]
+fn page_source_is_slash_separated() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ page.source }}"),
+        ("index.md", &page("Home", "", "")),
+        ("blog/2024/post.md", &page("Post", "", "")),
+    ]);
+    site.build().unwrap();
+
+    assert_eq!(site.output("index.html"), "index.md");
+    assert_eq!(
+        site.output("blog/2024/post/index.html"),
+        "blog/2024/post.md"
+    );
+}
+
 #[test]
 fn metadata_is_escaped_but_content_is_not() {
     let site = Site::new(&[
