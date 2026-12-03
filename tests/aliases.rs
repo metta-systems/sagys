@@ -80,6 +80,23 @@ fn aliases_with_dot_segments_are_rejected() {
     }
 }
 
+/// Names Windows cannot store would make the site build only on Unix.
+#[test]
+fn aliases_with_non_portable_names_are_rejected() {
+    for alias in ["/aux/", "/blog/con.html", "/old*/", "/name./"] {
+        let site = Site::new(&[
+            ("_layout.html", ""),
+            ("index.md", &page("Home", "", "")),
+            (
+                "team.md",
+                &page("Team", &format!("aliases \"{alias}\""), ""),
+            ),
+        ]);
+        let error = site.build().unwrap_err();
+        assert!(error.contains("must be a site path"), "{alias}: {error}");
+    }
+}
+
 #[test]
 fn aliases_differing_from_a_page_only_in_case_are_errors() {
     let site = Site::new(&[

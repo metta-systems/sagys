@@ -100,11 +100,28 @@ pub fn discover_assets(root: &Path, skip_markdown: bool) -> Result<Vec<AssetFile
 /// Unlike [`is_public`] this looks at the text itself: `Path::components` silently drops `.`
 /// segments, so `about/./index.html` would otherwise pass as a second spelling of
 /// `about/index.html`.
+///
+/// Every segment must also be [portable](is_portable_segment), so the site builds on Windows too.
 pub fn is_public_site_path(path: &str) -> bool {
     !path.contains('\\')
-        && path
-            .split('/')
-            .all(|segment| !segment.is_empty() && !segment.starts_with(['_', '.']))
+        && path.split('/').all(|segment| {
+            !segment.is_empty() && !segment.starts_with(['_', '.']) && is_portable_segment(segment)
+        })
+}
+
+/// Whether Windows can store a file or directory with this name: no reserved characters or
+/// control characters, no trailing `.` or space, and not a device name such as `aux` or
+/// `con.html`, which Windows reserves whatever the extension.
+pub fn is_portable_segment(segment: &str) -> bool {
+    const RESERVED_NAMES: &[&str] = &[
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    let stem = segment.split('.').next().unwrap_or(segment);
+    !segment.contains(['<', '>', ':', '"', '|', '?', '*'])
+        && !segment.chars().any(char::is_control)
+        && !segment.ends_with(['.', ' '])
+        && !RESERVED_NAMES.contains(&stem.to_ascii_lowercase().as_str())
 }
 
 /// Report every pair of sources that would write the same output path, or a file where another
@@ -412,6 +429,37 @@ mod tests {
             "a\\b.txt",
         ] {
             assert!(!is_public_site_path(path), "{path:?}");
+        }
+        // Names Windows cannot store.
+        for path in [
+            "aux",
+            "AUX/index.html",
+            "blog/con.html",
+            "nul.tar.gz",
+            "com1",
+            "lpt9/x",
+            "old*",
+            "a?b",
+            "a:b",
+            "a<b>",
+            "a|b",
+            "a\"b",
+            "tab\there",
+            "name.",
+            "trailing ",
+            "dir./index.html",
+        ] {
+            assert!(!is_public_site_path(path), "{path:?}");
+        }
+        for path in [
+            "auxiliary",
+            "console/index.html",
+            "com10",
+            "lpt",
+            "a.b.c",
+            "a b",
+        ] {
+            assert!(is_public_site_path(path), "{path:?}");
         }
         // `Path::components` drops `.` segments, which is why `is_public` cannot catch them.
         assert!(is_public(Path::new("about/./index.html")));
