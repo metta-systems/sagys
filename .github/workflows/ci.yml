@@ -52,4 +52,7 @@ jobs:
     name: Binaries
     needs: [lint, test]
     if: github.event_name == 'push'
+    # The reusable workflow's upload job requires this even when it is skipped.
+    permissions:
+      contents: write
     uses: ./.github/workflows/binaries.yml
