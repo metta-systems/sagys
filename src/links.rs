@@ -1,8 +1,11 @@
 //! Resolving links and images in Markdown to the URLs of the pages and assets they point to.
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Component, Path, PathBuf},
+use {
+    crate::routing::escape_url_syntax,
+    std::{
+        collections::{HashMap, HashSet},
+        path::{Component, Path, PathBuf},
+    },
 };
 
 /// Everything a link can point to inside the site.
@@ -63,6 +66,7 @@ pub fn resolve_link(
         return Ok(Some(format!("{page_url}{suffix}")));
     }
     if targets.assets.contains(&target) {
+        let target = escape_url_syntax(&target);
         return Ok(Some(format!("{}/{target}{suffix}", targets.base_path)));
     }
     Err(format!(
