@@ -61,6 +61,33 @@ fn backslashes_in_file_names_are_not_separators() {
     assert!(!site.outputs().contains_key("a/b.txt"));
 }
 
+/// Directory names are file names, not URL syntax: relative links inside `a#b/` and `a%20b/`
+/// resolve within those directories.
+#[test]
+fn url_syntax_in_directory_names_is_literal() {
+    let page = r##"<img src="image.png"><a href="#top" id="top">top</a>"##;
+    let site = site_with_layout(
+        "",
+        &[
+            ("static/a#b/index.html", page),
+            ("static/a#b/image.png", ""),
+            ("static/a%20b/index.html", page),
+            ("static/a%20b/image.png", ""),
+        ],
+    );
+    site.build().unwrap();
+
+    let site = site_with_layout(
+        "",
+        &[("static/a#b/index.html", r#"<img src="missing.png">"#)],
+    );
+    let error = site.build().unwrap_err();
+    assert!(
+        error.contains("nothing is published at `/a#b/missing.png`"),
+        "{error}"
+    );
+}
+
 #[test]
 fn broken_template_links_fail_naming_the_page() {
     let site = site_with_layout(r#"<a href="/blog/">blog</a>"#, &[]);
