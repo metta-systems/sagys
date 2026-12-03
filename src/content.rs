@@ -60,6 +60,17 @@ pub enum ContentError {
         second: PathBuf,
     },
     #[error(
+        "`{output}` cannot be published from {}: Windows cannot store a file named `{segment}` \
+         (no `<>:\"|?*` or control characters, no trailing `.` or space, no device names such \
+         as `aux`)",
+        path.display()
+    )]
+    NonPortable {
+        output: String,
+        segment: String,
+        path: PathBuf,
+    },
+    #[error(
         "`{first_output}` and `{second_output}` differ only in letter case or Unicode \
          normalization and are the same file on case-insensitive file systems; produced by {} \
          and {}",

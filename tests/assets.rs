@@ -127,6 +127,53 @@ fn root_relative_assets_include_static_files() {
     assert_eq!(site.output("index.html"), "/favicon.ico /blog/cover.png");
 }
 
+/// Files Unix can create but Windows cannot, from every source of outputs: a page, a dated page,
+/// a colocated asset and a static file.
+#[cfg(unix)]
+#[test]
+fn non_portable_file_names_fail_before_building() {
+    let site = Site::new(&[
+        ("_layout.html", ""),
+        ("index.md", &page("Home", "", "")),
+        ("aux.md", &page("Aux", "", "")),
+        ("journal/2024-11-08-con.md", &page("Con", "", "")),
+        ("blog/old*.png", "png"),
+        ("static/notes./x.txt", "text"),
+        ("fine.md", &page("Fine", "", "")),
+    ]);
+    let error = site.build().unwrap_err();
+
+    for (output, segment) in [
+        ("aux/index.html", "aux"),
+        ("journal/con/index.html", "con"),
+        ("blog/old*.png", "old*.png"),
+        ("notes./x.txt", "notes."),
+    ] {
+        assert!(
+            error.contains(&format!("`{output}` cannot be published from "))
+                && error.contains(&format!("Windows cannot store a file named `{segment}`")),
+            "{output}: {error}"
+        );
+    }
+    assert!(!error.contains("fine"), "{error}");
+    assert!(!site.has_output(""));
+}
+
+/// A slug is checked where it is written, on every platform.
+#[test]
+fn non_portable_slugs_point_at_the_frontmatter() {
+    let site = Site::new(&[
+        ("_layout.html", ""),
+        ("index.md", &page("Home", "", "")),
+        ("printer.md", &page("Printer", "slug \"prn\"", "")),
+    ]);
+    let error = site.build().unwrap_err();
+    assert!(
+        error.contains("printer.md:3:1: `slug` must be one URL segment"),
+        "{error}"
+    );
+}
+
 #[test]
 fn colliding_outputs_fail_before_building() {
     let site = Site::new(&[

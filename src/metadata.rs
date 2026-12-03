@@ -1,10 +1,10 @@
 //! KDL frontmatter: splitting it from Markdown and parsing it into typed metadata.
 
 use {
-    crate::aliases::alias_output,
     crate::kdl_fields::{
         SourceError, boolean, integer, node_error, single, string, strings, syntax_error, value_map,
     },
+    crate::{aliases::alias_output, assets::is_public_site_path},
     kdl::{KdlDocument, KdlNode},
     minijinja::Value,
     std::collections::{BTreeMap, HashSet},
@@ -143,14 +143,13 @@ fn aliases(node: &KdlNode) -> Result<Vec<String>, SourceError> {
 /// A replacement for the last URL segment of the page.
 fn slug(node: &KdlNode) -> Result<String, SourceError> {
     let slug = string(node)?;
-    let is_segment = !slug.is_empty()
-        && !slug.contains(['/', '\\'])
-        && !slug.starts_with(['.', '_'])
-        && slug.trim() == slug;
+    let is_segment = !slug.contains('/') && is_public_site_path(&slug) && slug.trim() == slug;
     if !is_segment {
         return Err(node_error(
             node,
-            "must be one URL segment: no slashes, no surrounding spaces, not starting with `.` or `_`",
+            "must be one URL segment: no slashes, no surrounding spaces, not starting with `.` or \
+             `_`, and a name Windows can store (no `<>:\"|?*`, no trailing `.`, not a device name \
+             such as `aux`)",
         ));
     }
     Ok(slug)
@@ -278,7 +277,10 @@ extra logo="logo.svg" {
             message("title \"a\"\naliases \"/ok/\" \"../bad/\"")
                 .contains("`aliases` entry \"../bad/\" must be a site path")
         );
-        for slug in ["", "a/b", "a\\\\b", "..", ".hidden", "_private", " padded"] {
+        for slug in [
+            "", "a/b", "a\\\\b", "..", ".hidden", "_private", " padded", "aux", "Nul", "old*",
+            "v1.",
+        ] {
             let error = message(&format!("title \"a\"\nslug \"{slug}\""));
             assert!(
                 error.contains("must be one URL segment"),
