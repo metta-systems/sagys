@@ -305,9 +305,8 @@ fn respond(request: Request, output_dir: &Path, status: &SharedStatus) {
 
 /// The site's own `404.html`, as static hosts serve it, or a plain page when it has none.
 fn not_found(output_dir: &Path) -> Response<std::io::Cursor<Vec<u8>>> {
-    let page = fs::read(output_dir.join("404.html")).unwrap_or_else(|_| {
-        b"<!doctype html><title>Not found</title><h1>Not found</h1>".to_vec()
-    });
+    let page = fs::read(output_dir.join("404.html"))
+        .unwrap_or_else(|_| b"<!doctype html><title>Not found</title><h1>Not found</h1>".to_vec());
     let body = with_live_reload(page);
     Response::from_data(body).with_status_code(404).with_header(
         Header::from_bytes("Content-Type", "text/html; charset=utf-8").expect("valid header"),
