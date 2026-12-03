@@ -179,6 +179,26 @@ pub fn find_collisions<'output>(
     errors
 }
 
+/// Report every output path with a part Windows cannot store, such as a page `aux.md` or a
+/// static file `old*.png`, so a site that builds on Unix builds everywhere.
+pub fn find_non_portable<'output>(
+    outputs: impl IntoIterator<Item = (&'output str, &'output Path)>,
+) -> Vec<ContentError> {
+    outputs
+        .into_iter()
+        .filter_map(|(output, source)| {
+            let segment = output
+                .split('/')
+                .find(|segment| !is_portable_segment(segment))?;
+            Some(ContentError::NonPortable {
+                output: output.to_owned(),
+                segment: segment.to_owned(),
+                path: source.to_owned(),
+            })
+        })
+        .collect()
+}
+
 /// The spelling file systems that ignore case and normalization see: lowercase, then NFC, since
 /// lowercasing can leave a decomposed sequence behind.
 fn folded(path: &str) -> String {
@@ -414,6 +434,35 @@ mod tests {
         );
         // Directories that differ in case merge into one, which is no collision.
         assert!(collided(&[("Blog/a.html", first), ("blog/b.html", second)]).is_empty());
+    }
+
+    #[test]
+    fn non_portable_outputs_are_reported_with_their_part() {
+        let source = Path::new("source");
+        let reported: Vec<_> = find_non_portable([
+            ("aux/index.html", source),
+            ("blog/old*.png", source),
+            ("notes./index.html", source),
+            ("con.css", source),
+            ("auxiliary/index.html", source),
+            ("blog/caf\u{e9}/index.html", source),
+        ])
+        .iter()
+        .map(|error| match error {
+            ContentError::NonPortable { segment, .. } => segment.clone(),
+            other => panic!("unexpected {other}"),
+        })
+        .collect();
+        assert_eq!(reported, ["aux", "old*.png", "notes.", "con.css"]);
+
+        let message = find_non_portable([("aux/index.html", source)])[0].to_string();
+        assert!(
+            message.starts_with(
+                "`aux/index.html` cannot be published from source: Windows cannot store a file \
+                 named `aux`"
+            ),
+            "{message}"
+        );
     }
 
     #[test]

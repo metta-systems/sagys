@@ -3,7 +3,7 @@
 use {
     crate::{
         aliases::{Redirect, alias_output},
-        assets::{AssetFile, compile_sass, discover_assets, find_collisions},
+        assets::{AssetFile, compile_sass, discover_assets, find_collisions, find_non_portable},
         collections::{
             Pagination, collection_members, collection_neighbours, paginated_route_path,
             paginations,
@@ -361,7 +361,7 @@ impl Site {
                 })
             })
             .collect();
-        let outputs = page_outputs
+        let outputs: Vec<_> = page_outputs
             .iter()
             .map(|(output, source)| (output.as_str(), source.as_path()))
             .chain(
@@ -383,7 +383,9 @@ impl Site {
                 template_pages
                     .iter()
                     .map(|(output, source)| (output.as_str(), source.as_path())),
-            );
+            )
+            .collect();
+        errors.extend(find_non_portable(outputs.iter().copied()));
         errors.extend(find_collisions(outputs));
 
         let link_targets = Arc::new(LinkTargets {
