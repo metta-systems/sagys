@@ -370,26 +370,38 @@ fn previous_and_next_are_chronological_neighbours_in_the_collection() {
 
 #[test]
 fn nested_collections_give_neighbours_from_the_innermost() {
-    let config = r#"site { title "Site"; }
+    // Depth, not declaration order, picks the innermost collection.
+    let configs = [
+        r#"site { title "Site"; }
 collection "everything" { path "notes"; }
-collection "drafts" { path "notes/drafts"; }"#;
-    let site = Site::new(&[
-        ("site.kdl", config),
-        (
-            "_layout.html",
-            "{% if previous %}{{ previous.title }}{% else %}-{% endif %} < {{ page.title }} > {% if next %}{{ next.title }}{% else %}-{% endif %}",
-        ),
-        ("index.md", &page("Home", "", "")),
-        ("notes/a.md", &dated("A", "2024-01-01")),
-        ("notes/drafts/b.md", &dated("B", "2024-02-01")),
-        ("notes/c.md", &dated("C", "2024-03-01")),
-        ("notes/drafts/d.md", &dated("D", "2024-04-01")),
-    ]);
-    site.build().unwrap();
+collection "drafts" { path "notes/drafts"; }"#,
+        r#"site { title "Site"; }
+collection "drafts" { path "notes/drafts/"; }
+collection "everything" { path "notes"; }"#,
+    ];
+    for config in configs {
+        let site = Site::new(&[
+            ("site.kdl", config),
+            (
+                "_layout.html",
+                "{% if previous %}{{ previous.title }}{% else %}-{% endif %} < {{ page.title }} > {% if next %}{{ next.title }}{% else %}-{% endif %}",
+            ),
+            ("index.md", &page("Home", "", "")),
+            ("notes/a.md", &dated("A", "2024-01-01")),
+            ("notes/drafts/b.md", &dated("B", "2024-02-01")),
+            ("notes/c.md", &dated("C", "2024-03-01")),
+            ("notes/drafts/d.md", &dated("D", "2024-04-01")),
+        ]);
+        site.build().unwrap();
 
-    assert_eq!(site.output("notes/a/index.html"), "- < A > B");
-    assert_eq!(site.output("notes/drafts/b/index.html"), "- < B > D");
-    assert_eq!(site.output("notes/c/index.html"), "B < C > D");
+        assert_eq!(site.output("notes/a/index.html"), "- < A > B", "{config}");
+        assert_eq!(
+            site.output("notes/drafts/b/index.html"),
+            "- < B > D",
+            "{config}"
+        );
+        assert_eq!(site.output("notes/c/index.html"), "B < C > D", "{config}");
+    }
 }
 
 #[test]

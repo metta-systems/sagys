@@ -15,7 +15,7 @@ use {
     std::{
         collections::{BTreeMap, HashSet},
         fs,
-        path::Path,
+        path::{Path, PathBuf},
     },
     url::Url,
 };
@@ -48,7 +48,7 @@ pub struct SearchConfig {
     /// Output-relative path: a `.json` file gets plain JSON, anything else a script.
     pub output: String,
     /// Content-relative files or directories left out of the index.
-    pub exclude: Vec<String>,
+    pub exclude: Vec<PathBuf>,
 }
 
 /// Class-based code highlighting with one theme.
@@ -57,7 +57,7 @@ pub struct HighlightConfig {
     /// A built-in theme, or the name of the theme in `theme_file`.
     pub theme: String,
     /// Project-relative path of a VS Code theme in JSON.
-    pub theme_file: Option<String>,
+    pub theme_file: Option<PathBuf>,
     /// Output-relative path where the theme's CSS is published.
     pub stylesheet: Option<String>,
 }
@@ -74,8 +74,8 @@ pub struct TaxonomyConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionConfig {
     pub name: String,
-    /// Content-relative directory with `/` separators and no surrounding slashes.
-    pub path: String,
+    /// Content-relative directory, written with `/` separators in `site.kdl`.
+    pub path: PathBuf,
     pub sort: CollectionSort,
     pub page_size: Option<usize>,
     /// Output-relative path of the RSS 2.0 feed, such as `blog/rss.xml`.
@@ -264,7 +264,9 @@ fn parse_collection(node: &KdlNode) -> Result<(CollectionConfig, Option<usize>),
 
     let collection = CollectionConfig {
         name: name.to_owned(),
-        path: path.ok_or_else(|| node_error(node, "needs a `path`"))?,
+        path: path
+            .map(PathBuf::from)
+            .ok_or_else(|| node_error(node, "needs a `path`"))?,
         sort,
         page_size,
         rss,
@@ -286,22 +288,25 @@ fn parse_search(node: &KdlNode) -> Result<SearchConfig, SourceError> {
         match field.name().value() {
             "output" => output = Some(relative_path(field, true)?),
             "exclude" => {
-                exclude = strings(field)?;
+                let paths = strings(field)?;
+                // `\\` is rejected like in every other `site.kdl` path, so the meaning is the
+                // same on Windows.
                 let is_valid = |path: &String| {
                     !path.is_empty()
+                        && !path.contains('\\')
                         && Path::new(path.trim_end_matches('/'))
                             .components()
                             .all(|component| matches!(component, std::path::Component::Normal(_)))
                 };
-                if !exclude.iter().all(is_valid) {
+                if !paths.iter().all(is_valid) {
                     return Err(node_error(
                         field,
-                        "must list content-relative paths without `..`",
+                        "must list content-relative paths with `/` separators, without `..`",
                     ));
                 }
-                exclude = exclude
+                exclude = paths
                     .iter()
-                    .map(|path| path.trim_end_matches('/').to_owned())
+                    .map(|path| PathBuf::from(path.trim_end_matches('/')))
                     .collect();
             }
             _ => return Err(node_error(field, "is not a known search field")),
@@ -332,7 +337,7 @@ fn parse_highlight(node: &KdlNode) -> Result<HighlightConfig, SourceError> {
                         "must be a path relative to the project, without `..`",
                     ));
                 }
-                theme_file = Some(path);
+                theme_file = Some(PathBuf::from(path));
             }
             "stylesheet" => stylesheet = Some(relative_path(field, true)?),
             _ => return Err(node_error(field, "is not a known highlight field")),
@@ -502,7 +507,7 @@ collection "notes" {
             [
                 CollectionConfig {
                     name: "blog".to_owned(),
-                    path: "blog".to_owned(),
+                    path: PathBuf::from("blog"),
                     sort: CollectionSort::DateDescending,
                     page_size: Some(10),
                     rss: Some("blog/rss.xml".to_owned()),
@@ -510,7 +515,7 @@ collection "notes" {
                 },
                 CollectionConfig {
                     name: "notes".to_owned(),
-                    path: "notes".to_owned(),
+                    path: PathBuf::from("notes"),
                     sort: CollectionSort::DateAscending,
                     page_size: None,
                     rss: None,
@@ -607,12 +612,14 @@ collection "notes" {
                 .search,
             Some(SearchConfig {
                 output: "search.json".to_owned(),
-                exclude: vec!["drafts".to_owned(), "misc/resume.md".to_owned()],
+                exclude: vec![PathBuf::from("drafts"), PathBuf::from("misc/resume.md")],
             })
         );
         assert_eq!(config("").unwrap().search, None);
         let message = |text: &str| config(text).unwrap_err().message;
         assert!(message("search { exclude \"../x\"; }").contains("without `..`"));
+        // Escaped twice: once for Rust and once for KDL, leaving one backslash.
+        assert!(message("search { exclude \"drafts\\\\old\"; }").contains("`/` separators"));
         assert!(message("search { output \"/index.js\"; }").contains("relative file path"));
         assert!(message("search { colour 1; }").contains("not a known search field"));
         assert!(message("search \"x\"").contains("child nodes"));
@@ -641,7 +648,7 @@ collection "notes" {
             config.highlight,
             Some(HighlightConfig {
                 theme: "Woopwoop".to_owned(),
-                theme_file: Some("extra/modernist_theme.json".to_owned()),
+                theme_file: Some(PathBuf::from("extra/modernist_theme.json")),
                 stylesheet: Some("giallo.css".to_owned()),
             })
         );
