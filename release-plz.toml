@@ -1,0 +1,6 @@
+[workspace]
+# The tag the binaries workflow uploads to and cargo-binstall downloads from
+# (`[package.metadata.binstall]` in Cargo.toml); keep the three in step.
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+changelog_update = true

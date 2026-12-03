@@ -1,0 +1,111 @@
+# Builds release archives in the layout cargo-binstall expects (see `[package.metadata.binstall]`
+# in Cargo.toml):
+#
+#   sagys-<target>-v<version>.tgz   (.zip on Windows), holding the `sagys` binary at its root
+#
+# With a `tag`, the archives and their SHA-256 sums are uploaded to that GitHub release.
+name: Binaries
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to upload the archives to; empty to only build them.
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to upload the archives to (such as v0.2.0); empty to only build them.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu, so the binaries run on older glibc too.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --locked --profile dist --target ${{ matrix.target }}
+
+      - name: Package
+        id: package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sagys") | .version')
+          name="sagys-${TARGET}-v${version}"
+          mkdir -p dist
+          if [[ "$TARGET" == *windows* ]]; then
+            cp "target/${TARGET}/dist/sagys.exe" dist/
+            archive="${name}.zip"
+            (cd dist && 7z a -tzip "$archive" sagys.exe && rm sagys.exe)
+          else
+            cp "target/${TARGET}/dist/sagys" dist/
+            archive="${name}.tgz"
+            (cd dist && tar -czf "$archive" sagys && rm sagys)
+          fi
+          if command -v sha256sum > /dev/null; then
+            (cd dist && sha256sum "$archive" > "${archive}.sha256")
+          else
+            (cd dist && shasum -a 256 "$archive" > "${archive}.sha256")
+          fi
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  upload:
+    name: Upload to ${{ inputs.tag }}
+    needs: build
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

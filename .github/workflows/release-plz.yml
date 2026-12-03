@@ -1,0 +1,80 @@
+# release-plz keeps a release pull request open with the next version and changelog. Merging it
+# publishes the crate to crates.io through trusted publishing (no token: crates.io trusts this
+# workflow's OIDC identity), tags the release, creates the GitHub release, and then the binaries
+# workflow attaches the archives for cargo-binstall to it.
+#
+# A release made with GITHUB_TOKEN does not trigger other workflows, so the binaries are built
+# here, from the release job's outputs, instead of on a `release: published` event.
+name: Release-plz
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release-plz-release:
+    name: Release
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'metta-systems'
+    permissions:
+      contents: write
+      # Trusted publishing to crates.io.
+      id-token: write
+    outputs:
+      releases_created: ${{ steps.release-plz.outputs.releases_created }}
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run release-plz
+        id: release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Read the release tag
+        id: tag
+        if: steps.release-plz.outputs.releases_created == 'true'
+        env:
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: echo "tag=$(jq -r '.[] | select(.package_name == "sagys") | .tag' <<< "$RELEASES")" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    name: Release binaries
+    needs: release-plz-release
+    if: needs.release-plz-release.outputs.releases_created == 'true' && needs.release-plz-release.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/binaries.yml
+    with:
+      tag: ${{ needs.release-plz-release.outputs.tag }}
+
+  release-plz-pr:
+    name: Release PR
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'metta-systems'
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
