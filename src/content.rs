@@ -60,12 +60,13 @@ pub enum ContentError {
         second: PathBuf,
     },
     #[error(
-        "`{first_output}` and `{second_output}` differ only in letter case and are the same file \
-         on case-insensitive file systems; produced by {} and {}",
+        "`{first_output}` and `{second_output}` differ only in letter case or Unicode \
+         normalization and are the same file on case-insensitive file systems; produced by {} \
+         and {}",
         first.display(),
         second.display()
     )]
-    CaseCollision {
+    SpellingCollision {
         first_output: String,
         second_output: String,
         first: PathBuf,

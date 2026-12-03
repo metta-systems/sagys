@@ -63,7 +63,7 @@ pub fn collection_neighbours(
     let mut chosen_depth: Vec<Option<usize>> = vec![None; page_count];
     for collection in &config.collections {
         let members = &collections[&collection.name];
-        let depth = collection.path.split('/').count();
+        let depth = collection.path.components().count();
         for (position, &page_id) in members.iter().enumerate() {
             if chosen_depth[page_id].is_some_and(|chosen| chosen >= depth) {
                 continue;
@@ -134,7 +134,7 @@ pub fn paginations(
 ) -> Vec<Pagination> {
     let mut paginations: Vec<Pagination> = Vec::new();
     for collection in &config.collections {
-        let hub_source = Path::new(&collection.path).join("index.md");
+        let hub_source = collection.path.join("index.md");
         let Some(hub) = index.find_by_source(&hub_source) else {
             continue;
         };
@@ -159,7 +159,7 @@ pub fn paginated_route_path(hub_route_path: Option<&str>, number: usize) -> Stri
 }
 
 /// Whether a content-relative source path lies inside a collection directory.
-pub fn is_below(source: &Path, collection_path: &str) -> bool {
+pub fn is_below(source: &Path, collection_path: &Path) -> bool {
     source.starts_with(collection_path)
 }
 
@@ -197,7 +197,7 @@ mod tests {
             title: "Site".to_owned(),
             collections: vec![CollectionConfig {
                 name: "blog".to_owned(),
-                path: "blog".to_owned(),
+                path: PathBuf::from("blog"),
                 sort,
                 page_size: None,
                 rss: None,
@@ -306,7 +306,7 @@ mod tests {
         });
         config.collections.push(CollectionConfig {
             name: "no-hub".to_owned(),
-            path: "missing".to_owned(),
+            path: PathBuf::from("missing"),
             ..config.collections[0].clone()
         });
         let members = collection_members(&index, &config).unwrap();
@@ -331,9 +331,10 @@ mod tests {
 
     #[test]
     fn directory_prefixes_match_whole_names() {
-        assert!(is_below(Path::new("blog/post.md"), "blog"));
-        assert!(is_below(Path::new("blog/2026/post.md"), "blog"));
-        assert!(!is_below(Path::new("blogroll.md"), "blog"));
-        assert!(!is_below(Path::new("blogs/post.md"), "blog"));
+        let blog = Path::new("blog");
+        assert!(is_below(Path::new("blog/post.md"), blog));
+        assert!(is_below(Path::new("blog/2026/post.md"), blog));
+        assert!(!is_below(Path::new("blogroll.md"), blog));
+        assert!(!is_below(Path::new("blogs/post.md"), blog));
     }
 }

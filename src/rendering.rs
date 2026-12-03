@@ -882,7 +882,7 @@ fn collection_feeds(
             .expect("feeds require base-url, checked in site.kdl");
         let base_path = config.base_path();
         let hub = index
-            .find_by_source(&Path::new(&collection.path).join("index.md"))
+            .find_by_source(&collection.path.join("index.md"))
             .map(|hub| index.page(hub));
         let entries: Vec<_> = members[&collection.name]
             .iter()

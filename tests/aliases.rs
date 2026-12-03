@@ -113,6 +113,24 @@ fn aliases_differing_from_a_page_only_in_case_are_errors() {
     assert!(!site.has_output(""));
 }
 
+/// Composed `é` and `e` plus a combining accent are one file name on macOS, so the alias would
+/// overwrite the page there.
+#[test]
+fn aliases_differing_from_a_page_only_in_normalization_are_errors() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ page.title }}"),
+        ("index.md", &page("Home", "", "")),
+        ("caf\u{e9}.md", &page("Café", "", "")),
+        ("team.md", &page("Team", "aliases \"/cafe\u{301}/\"", "")),
+    ]);
+    let error = site.build().unwrap_err();
+    assert!(
+        error.contains("differ only in letter case or Unicode normalization"),
+        "{error}"
+    );
+    assert!(!site.has_output(""));
+}
+
 #[test]
 fn invalid_aliases_point_at_the_frontmatter_line() {
     let site = Site::new(&[
