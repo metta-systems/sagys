@@ -61,6 +61,41 @@ fn aliases_colliding_with_pages_or_each_other_are_errors() {
     );
 }
 
+/// `about/./` names the same file as `about/`, so it must not slip past the collision check and
+/// overwrite the page.
+#[test]
+fn aliases_with_dot_segments_are_rejected() {
+    for alias in ["/about/./", "/./about/", "/about/./index.html"] {
+        let site = Site::new(&[
+            ("_layout.html", "{{ page.title }}"),
+            ("index.md", &page("Home", "", "")),
+            ("about.md", &page("About", "", "")),
+            (
+                "team.md",
+                &page("Team", &format!("aliases \"{alias}\""), ""),
+            ),
+        ]);
+        let error = site.build().unwrap_err();
+        assert!(error.contains("must be a site path"), "{alias}: {error}");
+    }
+}
+
+#[test]
+fn aliases_differing_from_a_page_only_in_case_are_errors() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ page.title }}"),
+        ("index.md", &page("Home", "", "")),
+        ("about.md", &page("About", "", "")),
+        ("team.md", &page("Team", "aliases \"/About/\"", "")),
+    ]);
+    let error = site.build().unwrap_err();
+    assert!(
+        error.contains("`about/index.html` and `About/index.html` differ only in letter case"),
+        "{error}"
+    );
+    assert!(!site.has_output(""));
+}
+
 #[test]
 fn invalid_aliases_point_at_the_frontmatter_line() {
     let site = Site::new(&[

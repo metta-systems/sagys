@@ -2,7 +2,7 @@
 
 use {
     crate::{
-        assets::is_public,
+        assets::{is_public, is_public_site_path},
         content::ContentError,
         kdl_fields::{
             SourceError, integer, line_and_column, node_error, string, strings, syntax_error,
@@ -443,11 +443,7 @@ fn relative_path(node: &KdlNode, is_file: bool) -> Result<String, SourceError> {
     } else {
         text.trim_end_matches('/')
     };
-    let is_valid = !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains("//")
-        && is_public(Path::new(path))
-        && (!is_file || !text.ends_with('/'));
+    let is_valid = is_public_site_path(path) && (!is_file || !text.ends_with('/'));
     if !is_valid {
         let kind = if is_file { "file" } else { "directory" };
         let message = format!(
@@ -768,14 +764,29 @@ collection "notes" {
             collection_error("collection \"blog\" { path \"blog\"; color 1; }")
                 .contains("not a known collection field")
         );
-        for path in ["", "/blog", "../blog", "_drafts", "blog//posts", ".hidden"] {
+        for path in [
+            "",
+            "/blog",
+            "../blog",
+            "_drafts",
+            "blog//posts",
+            ".hidden",
+            "./blog",
+            "blog/./posts",
+        ] {
             let error = collection_error(&format!("collection \"blog\" {{ path \"{path}\"; }}"));
             assert!(
                 error.contains("relative directory path"),
                 "{path:?}: {error}"
             );
         }
-        for feed in ["/rss.xml", "blog/", "../rss.xml"] {
+        for feed in [
+            "/rss.xml",
+            "blog/",
+            "../rss.xml",
+            "./rss.xml",
+            "blog/./rss.xml",
+        ] {
             let error = collection_error(&format!(
                 "collection \"blog\" {{ path \"blog\"; rss \"{feed}\"; }}"
             ));

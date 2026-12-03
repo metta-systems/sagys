@@ -93,35 +93,65 @@ pub fn discover_assets(root: &Path, skip_markdown: bool) -> Result<Vec<AssetFile
     Ok(assets)
 }
 
+/// Whether a `/`-separated site path is canonical and public: every segment is non-empty and
+/// none starts with `_` or `.`, which also rules out `.` and `..`.
+///
+/// Unlike [`is_public`] this looks at the text itself: `Path::components` silently drops `.`
+/// segments, so `about/./index.html` would otherwise pass as a second spelling of
+/// `about/index.html`.
+pub fn is_public_site_path(path: &str) -> bool {
+    path.split('/')
+        .all(|segment| !segment.is_empty() && !segment.starts_with(['_', '.']))
+}
+
 /// Report every pair of sources that would write the same output path, or a file where another
 /// output needs a directory.
+///
+/// Outputs are compared ignoring letter case, so a site that builds on a case-sensitive file
+/// system cannot silently overwrite its own files when built on a case-insensitive one.
 pub fn find_collisions<'output>(
     outputs: impl IntoIterator<Item = (&'output str, &'output Path)>,
 ) -> Vec<ContentError> {
-    let mut files: HashMap<&str, &Path> = HashMap::new();
-    let mut directories: HashMap<&str, &Path> = HashMap::new();
+    // Keyed by the case-folded path; values keep the spelling and source seen first.
+    let mut files: HashMap<String, (&str, &Path)> = HashMap::new();
+    let mut directories: HashMap<String, (&str, &Path)> = HashMap::new();
     let mut errors = Vec::new();
-    let mut collision = |output: &str, first: &Path, second: &Path| {
-        errors.push(ContentError::Collision {
-            output: output.to_owned(),
-            first: first.to_owned(),
-            second: second.to_owned(),
+    let mut collision = |first_output: &str, second_output: &str, first: &Path, second: &Path| {
+        errors.push(if first_output == second_output {
+            ContentError::Collision {
+                output: first_output.to_owned(),
+                first: first.to_owned(),
+                second: second.to_owned(),
+            }
+        } else {
+            ContentError::CaseCollision {
+                first_output: first_output.to_owned(),
+                second_output: second_output.to_owned(),
+                first: first.to_owned(),
+                second: second.to_owned(),
+            }
         });
     };
 
     for (output, source) in outputs {
-        if let Some(first) = files.insert(output, source) {
-            collision(output, first, source);
+        let folded_output = output.to_lowercase();
+        if let Some(&(first_output, first)) = files.get(&folded_output) {
+            collision(first_output, output, first, source);
+        } else {
+            files.insert(folded_output.clone(), (output, source));
         }
-        if let Some(first) = directories.get(output) {
-            collision(output, first, source);
+        if let Some(&(first_output, first)) = directories.get(&folded_output) {
+            collision(first_output, output, first, source);
         }
         for (separator, _) in output.match_indices('/') {
             let directory = &output[..separator];
-            directories.entry(directory).or_insert(source);
-            if let Some(first) = files.get(directory) {
-                collision(directory, first, source);
+            let folded_directory = directory.to_lowercase();
+            if let Some(&(first_output, first)) = files.get(&folded_directory) {
+                collision(first_output, directory, first, source);
             }
+            directories
+                .entry(folded_directory)
+                .or_insert((directory, source));
         }
     }
     errors
@@ -304,6 +334,82 @@ mod tests {
             collided(&[("blog/hello", first), ("blog/hello/index.html", second)]),
             ["`blog/hello` is produced by both first and second"]
         );
+    }
+
+    #[test]
+    fn outputs_differing_only_in_case_collide() {
+        let (first, second) = (Path::new("first"), Path::new("second"));
+        let collided = |outputs: &[(&str, &Path)]| {
+            find_collisions(outputs.iter().copied())
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            collided(&[("About/index.html", first), ("about/index.html", second)]),
+            [
+                "`About/index.html` and `about/index.html` differ only in letter case and are \
+                 the same file on case-insensitive file systems; produced by first and second"
+            ]
+        );
+        assert_eq!(
+            collided(&[("Привет.html", first), ("привет.html", second)]).len(),
+            1
+        );
+        // A file and a directory that differ only in case.
+        assert_eq!(
+            collided(&[("Blog", first), ("blog/index.html", second)]).len(),
+            1
+        );
+        assert_eq!(
+            collided(&[("blog/index.html", first), ("BLOG", second)]).len(),
+            1
+        );
+        // Directories that differ in case merge into one, which is no collision.
+        assert!(collided(&[("Blog/a.html", first), ("blog/b.html", second)]).is_empty());
+    }
+
+    #[test]
+    fn a_third_duplicate_is_reported_against_the_first() {
+        let (first, second, third) = (Path::new("first"), Path::new("second"), Path::new("third"));
+        let errors: Vec<_> =
+            find_collisions([("a.html", first), ("a.html", second), ("a.html", third)])
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+        assert_eq!(
+            errors,
+            [
+                "`a.html` is produced by both first and second",
+                "`a.html` is produced by both first and third"
+            ]
+        );
+    }
+
+    #[test]
+    fn site_paths_must_be_canonical() {
+        for path in ["about/index.html", "a", "notes/привет/index.html", "a.b/c"] {
+            assert!(is_public_site_path(path), "{path}");
+        }
+        for path in [
+            "",
+            "/",
+            "/abs",
+            "trailing/",
+            "a//b",
+            ".",
+            "./a",
+            "a/.",
+            "about/./index.html",
+            "a/../b",
+            "_private",
+            "a/.hidden",
+        ] {
+            assert!(!is_public_site_path(path), "{path:?}");
+        }
+        // `Path::components` drops `.` segments, which is why `is_public` cannot catch them.
+        assert!(is_public(Path::new("about/./index.html")));
     }
 
     #[test]

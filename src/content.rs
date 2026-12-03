@@ -59,6 +59,18 @@ pub enum ContentError {
         first: PathBuf,
         second: PathBuf,
     },
+    #[error(
+        "`{first_output}` and `{second_output}` differ only in letter case and are the same file \
+         on case-insensitive file systems; produced by {} and {}",
+        first.display(),
+        second.display()
+    )]
+    CaseCollision {
+        first_output: String,
+        second_output: String,
+        first: PathBuf,
+        second: PathBuf,
+    },
     #[error("cannot copy {}: {source}", path.display())]
     Copy {
         path: PathBuf,

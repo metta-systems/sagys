@@ -1,7 +1,7 @@
 //! Aliases: redirect pages published at a page's old URLs.
 
 use {
-    crate::{assets::is_public, content::ContentError, links::escape},
+    crate::{assets::is_public_site_path, content::ContentError, links::escape},
     std::{
         fs,
         path::{Path, PathBuf},
@@ -26,10 +26,7 @@ pub fn alias_output(alias: &str) -> Result<String, String> {
     let is_file = path.ends_with(".html") || path.ends_with(".htm");
     let directory = path.strip_suffix('/').unwrap_or(path);
 
-    let is_valid = !directory.is_empty()
-        && !alias.contains(['?', '#', ':', '\\'])
-        && !directory.contains("//")
-        && is_public(Path::new(directory));
+    let is_valid = !alias.contains(['?', '#', ':', '\\']) && is_public_site_path(directory);
     if !is_valid {
         return Err(
             "must be a site path such as \"/old-path/\" or \"/2019/post.html\": not the root, \
@@ -99,6 +96,10 @@ mod tests {
             "//",
             "../escape/",
             "/a/../b/",
+            "/a/./b/",
+            "/about/./",
+            "/./",
+            "./about/",
             "/a//b/",
             "/_private/",
             "/.hidden/",
