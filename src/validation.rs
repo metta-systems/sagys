@@ -1,7 +1,10 @@
 //! Checking the generated HTML: every internal link must reach a file, and every fragment an `id`.
 
 use {
-    crate::content::{ContentError, ContentErrors},
+    crate::{
+        content::{ContentError, ContentErrors},
+        rendering::slash_separated,
+    },
     scraper::{Html, Selector},
     std::{
         collections::{BTreeMap, HashMap, HashSet},
@@ -59,7 +62,8 @@ pub fn check_output(
             .path()
             .strip_prefix(output_dir)
             .expect("walked below the output");
-        let output = relative.to_string_lossy().replace('\\', "/");
+        // By components, not by replacing `\`: on Unix it is an ordinary file name character.
+        let output = slash_separated(relative);
         if output.ends_with(".html") {
             let html = fs::read_to_string(entry.path()).map_err(|error| {
                 ContentErrors(vec![ContentError::Read {
@@ -163,11 +167,15 @@ fn check_reference(
 
 /// The decoded output-relative path and fragment a reference points to; `None` for references
 /// that leave the site (other origins, `mailto:`, `data:` and so on).
+///
+/// `page` is a decoded `/`-separated path. Its segments are percent-encoded into the base URL, so
+/// file names containing `#`, `?` or `%` stay literal instead of being read as URL syntax.
 fn resolve(page: &str, reference: &str) -> Option<(String, Option<String>)> {
-    let base = Url::parse(BASE)
-        .expect("valid base")
-        .join(page)
-        .expect("page paths are valid");
+    let mut base = Url::parse(BASE).expect("valid base");
+    base.path_segments_mut()
+        .expect("http URLs have a path")
+        .clear()
+        .extend(page.trim_start_matches('/').split('/'));
     let target = base.join(reference.trim()).ok()?;
     if target.origin() != base.origin() {
         return None;
@@ -240,6 +248,20 @@ mod tests {
 
     fn path(page: &str, reference: &str) -> String {
         resolved(page, reference).unwrap().0
+    }
+
+    #[test]
+    fn url_syntax_in_page_paths_is_literal() {
+        assert_eq!(path("a#b/index.html", "image.png"), "a#b/image.png");
+        assert_eq!(path("a%20b/index.html", "image.png"), "a%20b/image.png");
+        assert_eq!(path("a b/index.html", "image.png"), "a b/image.png");
+        assert_eq!(path("a?b/index.html", "../x/"), "x/");
+        assert_eq!(
+            resolved("a#b/index.html", "#top"),
+            Some(("a#b/index.html".to_owned(), Some("top".to_owned())))
+        );
+        // Under a base path, the leading `/` of `{base_path}/{page}` adds no empty segment.
+        assert_eq!(path("/sub/a#b/index.html", "x.png"), "sub/a#b/x.png");
     }
 
     #[test]

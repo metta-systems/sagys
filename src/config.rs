@@ -447,7 +447,8 @@ fn relative_path(node: &KdlNode, is_file: bool) -> Result<String, SourceError> {
     if !is_valid {
         let kind = if is_file { "file" } else { "directory" };
         let message = format!(
-            "must be a relative {kind} path without `..` or parts starting with `.` or `_`"
+            "must be a relative {kind} path with `/` separators, without `..` or parts \
+             starting with `.` or `_`"
         );
         return Err(node_error(node, &message));
     }
@@ -773,6 +774,8 @@ collection "notes" {
             ".hidden",
             "./blog",
             "blog/./posts",
+            // Escaped twice: once for Rust and once for KDL, leaving one backslash.
+            "blog\\\\posts",
         ] {
             let error = collection_error(&format!("collection \"blog\" {{ path \"{path}\"; }}"));
             assert!(
@@ -786,6 +789,7 @@ collection "notes" {
             "../rss.xml",
             "./rss.xml",
             "blog/./rss.xml",
+            "blog\\\\rss.xml",
         ] {
             let error = collection_error(&format!(
                 "collection \"blog\" {{ path \"blog\"; rss \"{feed}\"; }}"
