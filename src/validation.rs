@@ -1,7 +1,10 @@
 //! Checking the generated HTML: every internal link must reach a file, and every fragment an `id`.
 
 use {
-    crate::content::{ContentError, ContentErrors},
+    crate::{
+        content::{ContentError, ContentErrors},
+        rendering::slash_separated,
+    },
     scraper::{Html, Selector},
     std::{
         collections::{BTreeMap, HashMap, HashSet},
@@ -59,7 +62,8 @@ pub fn check_output(
             .path()
             .strip_prefix(output_dir)
             .expect("walked below the output");
-        let output = relative.to_string_lossy().replace('\\', "/");
+        // By components, not by replacing `\`: on Unix it is an ordinary file name character.
+        let output = slash_separated(relative);
         if output.ends_with(".html") {
             let html = fs::read_to_string(entry.path()).map_err(|error| {
                 ContentErrors(vec![ContentError::Read {

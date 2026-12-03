@@ -37,6 +37,30 @@ fn valid_internal_references_pass() {
     site.build().unwrap();
 }
 
+/// On Unix `\` is an ordinary file name character, so `a\b.txt` is one file at the top level and
+/// must not satisfy a link to `/a/b.txt`.
+#[cfg(unix)]
+#[test]
+fn backslashes_in_file_names_are_not_separators() {
+    let site = site_with_layout(
+        r#"<a href="/a/b.txt">nested</a>"#,
+        &[("static/a\\b.txt", "")],
+    );
+    let error = site.build().unwrap_err();
+    assert!(
+        error.contains("broken link `/a/b.txt`: nothing is published at `/a/b.txt`"),
+        "{error}"
+    );
+
+    let site = site_with_layout(
+        r#"<a href="/a%5Cb.txt">literal</a>"#,
+        &[("static/a\\b.txt", "")],
+    );
+    site.build().unwrap();
+    assert!(site.outputs().contains_key("a\\b.txt"));
+    assert!(!site.outputs().contains_key("a/b.txt"));
+}
+
 #[test]
 fn broken_template_links_fail_naming_the_page() {
     let site = site_with_layout(r#"<a href="/blog/">blog</a>"#, &[]);

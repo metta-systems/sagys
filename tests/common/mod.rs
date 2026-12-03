@@ -71,7 +71,11 @@ impl Site {
             .filter(|entry| entry.file_type().is_file())
             .map(|entry| {
                 let relative = entry.path().strip_prefix(&output_dir).unwrap();
-                let relative = relative.to_str().unwrap().replace('\\', "/");
+                let relative = relative
+                    .iter()
+                    .map(|segment| segment.to_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join("/");
                 (relative, fs::read(entry.path()).unwrap())
             })
             .collect()

@@ -1408,7 +1408,7 @@ pub fn resolve_layout(
 }
 
 /// Template names always use `/`, whatever the platform.
-fn slash_separated(path: &Path) -> String {
+pub(crate) fn slash_separated(path: &Path) -> String {
     let segments: Vec<_> = path
         .iter()
         .map(|segment| segment.to_string_lossy())
