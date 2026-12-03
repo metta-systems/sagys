@@ -94,14 +94,17 @@ pub fn discover_assets(root: &Path, skip_markdown: bool) -> Result<Vec<AssetFile
 }
 
 /// Whether a `/`-separated site path is canonical and public: every segment is non-empty and
-/// none starts with `_` or `.`, which also rules out `.` and `..`.
+/// none starts with `_` or `.`, which also rules out `.` and `..`. A `\` is rejected because
+/// Windows reads it as a separator, so the path would have different segments there.
 ///
 /// Unlike [`is_public`] this looks at the text itself: `Path::components` silently drops `.`
 /// segments, so `about/./index.html` would otherwise pass as a second spelling of
 /// `about/index.html`.
 pub fn is_public_site_path(path: &str) -> bool {
-    path.split('/')
-        .all(|segment| !segment.is_empty() && !segment.starts_with(['_', '.']))
+    !path.contains('\\')
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && !segment.starts_with(['_', '.']))
 }
 
 /// Report every pair of sources that would write the same output path, or a file where another
@@ -405,6 +408,8 @@ mod tests {
             "a/../b",
             "_private",
             "a/.hidden",
+            "blog\\posts",
+            "a\\b.txt",
         ] {
             assert!(!is_public_site_path(path), "{path:?}");
         }
