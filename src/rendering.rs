@@ -4,6 +4,7 @@ use {
     crate::{
         aliases::{Redirect, alias_output},
         assets::{AssetFile, compile_sass, discover_assets, find_collisions, find_non_portable},
+        bibliography::{Reference, load_bibliography, reference_id},
         collections::{
             Pagination, collection_members, collection_neighbours, paginated_route_path,
             paginations,
@@ -272,6 +273,13 @@ impl Site {
             }
             None => None,
         };
+        let bibliography = match &config.bibliography {
+            Some(bibliography) => Some(
+                load_bibliography(project_root, &bibliography.files, &bibliography.style)
+                    .map_err(ContentErrors)?,
+            ),
+            None => None,
+        };
         // Feeds carry rendered Markdown, so their contents are written after rendering; their
         // outputs are reserved now for the collision check and for links to them.
         let mut generated_files: Vec<_> = config
@@ -414,7 +422,13 @@ impl Site {
         let mut rendered_markdown = Vec::with_capacity(pages.len());
         for page in pages {
             let page_directory = page.source.parent().unwrap_or(Path::new(""));
-            match render_markdown(&page.markdown, page_directory, &link_targets, &code_blocks) {
+            match render_markdown(
+                &page.markdown,
+                page_directory,
+                &link_targets,
+                &code_blocks,
+                bibliography.as_ref(),
+            ) {
                 Ok(rendered) => rendered_markdown.push(rendered),
                 Err(problems) => {
                     errors.extend(problems.into_iter().map(|message| ContentError::Page {
@@ -1284,6 +1298,7 @@ fn generated_page_value(title: Value, url: Value, taxonomy_names: &[String]) -> 
         ("word_count", Value::from(0)),
         ("reading_time", Value::from(0)),
         ("toc", Value::from(Vec::<Value>::new())),
+        ("references", Value::from(Vec::<Value>::new())),
         ("url", url),
         ("source", Value::from(())),
     ];
@@ -1318,6 +1333,7 @@ fn page_value(
             Value::from(reading_time(rendered.word_count)),
         ),
         ("toc", toc_value(&rendered.toc, url)),
+        ("references", references_value(&rendered.references)),
         ("url", Value::from(url)),
         // `/`-separated on every platform, like the template names templates compare it with.
         ("source", Value::from(slash_separated(&page.source))),
@@ -1355,6 +1371,20 @@ fn toc_value(entries: &[TocEntry], page_url: &str) -> Value {
         }
     });
     Value::from(entries.collect::<Vec<_>>())
+}
+
+/// The entries a page cites, for its layout to list: each has `key`, `id` (the anchor its
+/// citations link to), `label` (such as `[1]`, or `none` in author-date styles) and `html`.
+fn references_value(references: &[Reference]) -> Value {
+    let references = references.iter().map(|reference| {
+        context! {
+            key => reference.key.clone(),
+            id => reference_id(&reference.key),
+            label => reference.label.clone().map(Value::from_safe_string),
+            html => Value::from_safe_string(reference.html.clone()),
+        }
+    });
+    Value::from(references.collect::<Vec<_>>())
 }
 
 /// A page's excerpt for templates, as trusted HTML. It is shown on other pages too, such as a

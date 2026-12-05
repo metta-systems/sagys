@@ -1,5 +1,6 @@
 pub mod aliases;
 pub mod assets;
+pub mod bibliography;
 pub mod collections;
 pub mod config;
 pub mod content;

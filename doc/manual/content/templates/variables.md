@@ -42,6 +42,7 @@ base layout works everywhere without `is defined` checks.
 | `word_count` | The number of words in the page's text and code. |
 | `reading_time` | Minutes to read it at 200 words a minute, rounded up; 0 only for an empty page. |
 | `toc` | The page's headings as a tree, for a [table of contents](#toc); empty without headings. |
+| `references` | The entries the page [cites](../content/markdown.md#citations), for a [reference list](#references); empty without citations. |
 | `url` | The page's URL, with the base path. |
 | `source` | The Markdown file's path relative to `content/`. |
 
@@ -89,6 +90,38 @@ layout that never mentions `page.toc` shows none.
 
 Pick a layout with a table of contents per page with `layout "/_page-with-toc.html"` in the
 frontmatter, or give a whole directory a `_layout.html` that has one.
+
+## `references` {#references}
+
+`page.references` lists the entries the page cites, in the citation style's order: by first
+citation in numbered styles, by author in author-date ones. Each entry has:
+
+| Field | Contents |
+|---|---|
+| `key` | The entry's BibLaTeX key. |
+| `id` | `ref-` and the key: the anchor its citations link to. |
+| `label` | The entry's label as HTML, such as `[1]` in numbered styles; `none` in author-date ones. |
+| `html` | The formatted entry as HTML, with `<em>` for titles and links for DOIs and URLs. |
+
+The list is empty on pages without citations, so the layout decides where references go and how
+they are headed:
+
+```jinja
+{{ content }}
+{% if page.references %}
+<section class="references">
+  <h2>References</h2>
+  <ol>
+  {% for reference in page.references %}
+    <li id="{{ reference.id }}">{{ reference.label }} {{ reference.html }}</li>
+  {% endfor %}
+  </ol>
+</section>
+{% endif %}
+```
+
+Entries render with HTML elements rather than inline styles; small caps are
+`<span class="small-caps">`.
 
 ## `previous` and `next` {#previous-and-next}
 

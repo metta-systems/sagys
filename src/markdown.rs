@@ -2,10 +2,14 @@
 //! code blocks rendered by pluggable renderers, chosen by the fence's language.
 
 use {
-    crate::links::{LinkTargets, escape, resolve_link},
+    crate::{
+        bibliography::{Bibliography, Reference},
+        links::{LinkTargets, escape, resolve_link},
+    },
     giallo::{HighlightOptions, HtmlRenderer, Registry, ThemeVariant, parse_markdown_fence},
     pulldown_cmark::{
-        CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html,
+        BrokenLink, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag,
+        TagEnd, html,
     },
     std::{
         collections::{BTreeSet, HashMap, HashSet},
@@ -116,6 +120,8 @@ pub struct RenderedMarkdown {
     pub code_languages: BTreeSet<String>,
     /// Words of text and code, as Zola counts them for `word_count` and `reading_time`.
     pub word_count: usize,
+    /// The entries the page cites with `[@key]`, in the citation style's order.
+    pub references: Vec<Reference>,
 }
 
 /// Highlights code blocks with one theme, emitting CSS classes instead of inline styles.
@@ -185,20 +191,32 @@ impl CodeBlockRenderer for Highlighter {
     }
 }
 
+/// Whether a link without a definition is a citation, `[@key]`, and so not plain text.
+fn is_citation(link: &BrokenLink) -> bool {
+    link.link_type == LinkType::Shortcut && link.reference.trim_start().starts_with('@')
+}
+
 /// Render one page's Markdown. Links and images are resolved from `page_directory`; every problem
-/// (broken links, failed code blocks) is returned at once.
+/// (broken links, failed code blocks, unknown citations) is returned at once.
 pub fn render_markdown(
     markdown: &str,
     page_directory: &Path,
     targets: &LinkTargets,
     code_blocks: &CodeBlockRenderers,
+    bibliography: Option<&Bibliography>,
 ) -> Result<RenderedMarkdown, Vec<String>> {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_HEADING_ATTRIBUTES;
-    let events: Vec<Event> = Parser::new_ext(markdown, options).collect();
+    // A citation becomes a link to its label, `@key…`, recognised below by its link type.
+    let mut citations_as_links = |link: BrokenLink| {
+        is_citation(&link).then(|| (link.reference.to_string().into(), "".into()))
+    };
+    let events: Vec<Event> =
+        Parser::new_with_broken_link_callback(markdown, options, Some(&mut citations_as_links))
+            .collect();
     let word_count = events
         .iter()
         .map(|event| match event {
@@ -226,6 +244,8 @@ pub fn render_markdown(
     let mut headings = Vec::new();
     // Where the summary ends in `output`: the start of the first marker's HTML block.
     let mut summary_end = None;
+    // Each citation's label and its placeholder's position in `output`.
+    let mut citations = Vec::new();
     let mut index = 0;
     while index < events.len() {
         match &events[index] {
@@ -258,6 +278,17 @@ pub fn render_markdown(
                     classes: classes.clone(),
                     attrs: attrs.clone(),
                 }));
+            }
+            Event::Start(Tag::Link {
+                link_type: LinkType::ShortcutUnknown,
+                dest_url,
+                ..
+            }) if dest_url.trim_start().starts_with('@') => {
+                citations.push((dest_url.to_string(), output.len()));
+                output.push(Event::InlineHtml("".into()));
+                while !matches!(events[index], Event::End(TagEnd::Link)) {
+                    index += 1;
+                }
             }
             Event::Start(Tag::Link {
                 link_type,
@@ -321,6 +352,24 @@ pub fn render_markdown(
         index += 1;
     }
 
+    let mut references = Vec::new();
+    if !citations.is_empty() {
+        let labels: Vec<_> = citations.iter().map(|(label, _)| label.clone()).collect();
+        match bibliography.map(|bibliography| bibliography.cite(&labels)) {
+            Some(Ok(formatted)) => {
+                for ((_, position), html) in citations.iter().zip(formatted.citations) {
+                    output[*position] = Event::InlineHtml(html.into());
+                }
+                references = formatted.references;
+            }
+            Some(Err(citation_problems)) => problems.extend(citation_problems),
+            None => problems.push(format!(
+                "`[{}]` is a citation, but `site.kdl` has no `bibliography`",
+                labels[0]
+            )),
+        }
+    }
+
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -350,6 +399,7 @@ pub fn render_markdown(
         summary,
         code_languages,
         word_count,
+        references,
     })
 }
 
@@ -427,6 +477,7 @@ mod tests {
             Path::new(""),
             &LinkTargets::default(),
             code_blocks,
+            None,
         )
         .unwrap()
     }
@@ -653,9 +704,85 @@ mod tests {
             Path::new(""),
             &LinkTargets::default(),
             &code_blocks,
+            None,
         )
         .unwrap_err();
         assert_eq!(problems, ["cannot shout `text,x`"]);
+    }
+
+    fn cite(markdown: &str) -> Result<RenderedMarkdown, Vec<String>> {
+        let bibliography = Bibliography::new(
+            &[(
+                Path::new("refs.bib"),
+                "@article{clark85, title = {Upcalls}, author = {Clark, David D.}, journal = {OSR}, year = {1985}}\n\
+                 @book{knuth84, title = {The {{\\TeX}}book}, author = {Knuth, Donald E.}, publisher = {Addison-Wesley}, year = {1984}}",
+            )],
+            "ieee",
+        )
+        .unwrap();
+        render_markdown(
+            markdown,
+            Path::new(""),
+            &LinkTargets::default(),
+            &CodeBlockRenderers::default(),
+            Some(&bibliography),
+        )
+    }
+
+    #[test]
+    fn citations_link_to_page_references() {
+        let rendered = cite(
+            "Upcalls [@clark85], typesetting [@knuth84; @clark85, p. 3].\n\n\
+             Not citations: `[@clark85]`, \\[@clark85], [@clark85](https://example.com), mail@clark85.",
+        )
+        .unwrap();
+        assert_eq!(
+            rendered.html,
+            concat!(
+                "<p>Upcalls <span class=\"citation\"><a href=\"#ref-clark85\">[1]</a></span>, ",
+                "typesetting <span class=\"citation\"><a href=\"#ref-clark85\">[1, p. 3]</a>, ",
+                "<a href=\"#ref-knuth84\">[2]</a></span>.</p>\n",
+                "<span id=\"continue-reading\"></span>\n",
+                "<p>Not citations: <code>[@clark85]</code>, [@clark85], ",
+                "<a href=\"https://example.com\">@clark85</a>, mail@clark85.</p>\n",
+            )
+        );
+        let references: Vec<_> = rendered
+            .references
+            .iter()
+            .map(|reference| (reference.key.as_str(), reference.label.as_deref()))
+            .collect();
+        assert_eq!(
+            references,
+            [("clark85", Some("[1]")), ("knuth84", Some("[2]"))]
+        );
+        assert!(
+            cite("No citations.").unwrap().references.is_empty(),
+            "pages without citations list no references"
+        );
+    }
+
+    #[test]
+    fn bad_citations_are_reported() {
+        assert_eq!(
+            cite("[@nobody] and [@clark85, chapter]").unwrap_err(),
+            [
+                "no bibliography entry has the citation key `nobody`",
+                "`chapter` is not a known locator; write a number, or a term such as `p. 12`, `ch. 3` or `sec. 2.1`",
+            ]
+        );
+        let problems = render_markdown(
+            "See [@clark85].",
+            Path::new(""),
+            &LinkTargets::default(),
+            &CodeBlockRenderers::default(),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            problems,
+            ["`[@clark85]` is a citation, but `site.kdl` has no `bibliography`"]
+        );
     }
 
     #[test]
