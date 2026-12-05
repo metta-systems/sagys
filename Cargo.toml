@@ -26,6 +26,7 @@ tiny_http = "0.12"
 percent-encoding = "2"
 chrono = "0.4.45"
 unicode-normalization = "0.1.26"
+hayagriva = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

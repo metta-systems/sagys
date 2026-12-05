@@ -11,9 +11,9 @@ Rust on [Maudit](https://maudit.org), with [MiniJinja](https://docs.rs/minijinja
   fail the build, and every error of every page is reported at once.
 - **Atomic builds**: `dist/` changes only when a whole build succeeds.
 - **Batteries**: KDL frontmatter, cascading layouts, dated collections with pagination and
-  RSS/Atom feeds, taxonomies, tables of contents and excerpts, class-based syntax highlighting,
-  Mermaid, Sass, sitemap, redirects, an elasticlunr search index, and `.shtml` template pages
-  such as `404.shtml`.
+  RSS/Atom feeds, taxonomies, tables of contents and excerpts, BibLaTeX citations, class-based
+  syntax highlighting, Mermaid, Sass, sitemap, redirects, an elasticlunr search index, and
+  `.shtml` template pages such as `404.shtml`.
 - **`sagys dev`**: serves the site under its real base path, rebuilds on every change, reloads the
   browser and shows build errors in the page.
 - Familiar to [Zola](https://www.getzola.org) users; see

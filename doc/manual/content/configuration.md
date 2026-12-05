@@ -42,6 +42,11 @@ search {
     output "search_index.en.js"
     exclude "drafts"
 }
+
+bibliography {
+    files "references.bib"
+    style "ieee"
+}
 ```
 
 ## `site`
@@ -99,3 +104,12 @@ Optional. See [search](content/search.md).
 |---|---|
 | `output` | Output path of the index; defaults to `search_index.en.js`. A `.json` path writes plain JSON. |
 | `exclude` | Content paths to leave out of the index. |
+
+## `bibliography`
+
+Optional. See [citations](content/markdown.md#citations).
+
+| Field | Meaning |
+|---|---|
+| `files` | **Required.** One or more BibLaTeX files, relative to the project root. A key defined twice, even in different files, is an error. |
+| `style` | A citation style built into [hayagriva](https://github.com/typst/hayagriva), such as `ieee` (default), `apa`, `chicago-author-date` or `alphanumeric`. |

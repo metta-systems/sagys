@@ -1,6 +1,6 @@
 +++
 title "Markdown"
-description "The Markdown dialect, syntax highlighting and Mermaid diagrams."
+description "The Markdown dialect, citations, syntax highlighting and Mermaid diagrams."
 weight 3
 +++
 
@@ -160,6 +160,29 @@ its code blocks, so the script can be loaded only where it is needed:
 </script>
 {% endif %}
 ```
+
+## Citations {#citations}
+
+Cite entries of the site's BibLaTeX files, listed in the [`bibliography`](../configuration.md#bibliography)
+section of `site.kdl`, by key in square brackets, as in Pandoc:
+
+```markdown
+Upcalls structure a system from the bottom up [@clark85]. Schedulers use them
+too [@goyal96; @clark85, p. 174].
+```
+
+- `[@key]` cites one entry; `[@a; @b]` cites several in one citation.
+- A locator follows a comma: `p. 12`, `pp. 3-4`, `ch. 3`, `sec. 2.1`, `§ 2`, `fig. 4`, `vol. 2`,
+  `para. 5` or `l. 7`. A bare number is a page.
+- `@key` outside brackets, `[@key](url)` links and `` `[@key]` `` code stay as written, so
+  handles and email addresses are never citations.
+
+The style formats the citation, such as `[1]` or `[2, p. 174]` in `ieee`, and links it to the
+entry's `#ref-key` anchor. Numbered styles number entries in the order the page first cites them.
+An unknown key, an unknown locator or a citation without a `bibliography` fails the build.
+
+The page's cited entries are `page.references`, for the layout to list; see
+[references](../templates/variables.md#references).
 
 ## Not supported
 

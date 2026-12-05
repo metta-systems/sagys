@@ -40,6 +40,17 @@ pub struct SiteConfig {
     pub mermaid: bool,
     /// A client-side search index; none without a `search` section.
     pub search: Option<SearchConfig>,
+    /// BibLaTeX files for `[@key]` citations; without it, citations are errors.
+    pub bibliography: Option<BibliographyConfig>,
+}
+
+/// The site's BibLaTeX files and the citation style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BibliographyConfig {
+    /// Project-relative paths of BibLaTeX files.
+    pub files: Vec<PathBuf>,
+    /// The name of a CSL style built into `hayagriva`, such as `ieee` or `apa`.
+    pub style: String,
 }
 
 /// A search index of published pages.
@@ -171,6 +182,12 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
                 }
                 config.highlight = Some(parse_highlight(node)?);
             }
+            "bibliography" => {
+                if config.bibliography.is_some() {
+                    return Err(node_error(node, "is specified more than once"));
+                }
+                config.bibliography = Some(parse_bibliography(node)?);
+            }
             "taxonomy" => {
                 let taxonomy = parse_taxonomy(node)?;
                 if !taxonomy_names.insert(taxonomy.name.clone()) {
@@ -182,7 +199,7 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
             _ => {
                 return Err(node_error(
                     node,
-                    "is not a known section; expected `site`, `collection`, `taxonomy`, `highlight`, `mermaid` or `search`",
+                    "is not a known section; expected `site`, `collection`, `taxonomy`, `highlight`, `mermaid`, `search` or `bibliography`",
                 ));
             }
         }
@@ -325,20 +342,7 @@ fn parse_highlight(node: &KdlNode) -> Result<HighlightConfig, SourceError> {
     for field in section_fields(node)? {
         match field.name().value() {
             "theme" => theme = Some(string(field)?),
-            "theme-file" => {
-                let path = string(field)?;
-                let is_relative = !path.is_empty()
-                    && Path::new(&path)
-                        .components()
-                        .all(|component| matches!(component, std::path::Component::Normal(_)));
-                if !is_relative {
-                    return Err(node_error(
-                        field,
-                        "must be a path relative to the project, without `..`",
-                    ));
-                }
-                theme_file = Some(PathBuf::from(path));
-            }
+            "theme-file" => theme_file = Some(project_path(field, &string(field)?)?),
             "stylesheet" => stylesheet = Some(relative_path(field, true)?),
             _ => return Err(node_error(field, "is not a known highlight field")),
         }
@@ -348,6 +352,58 @@ fn parse_highlight(node: &KdlNode) -> Result<HighlightConfig, SourceError> {
         theme_file,
         stylesheet,
     })
+}
+
+fn parse_bibliography(node: &KdlNode) -> Result<BibliographyConfig, SourceError> {
+    let mut files = Vec::new();
+    let mut style = None;
+    for field in section_fields(node)? {
+        match field.name().value() {
+            "files" => {
+                files = strings(field)?
+                    .iter()
+                    .map(|path| project_path(field, path))
+                    .collect::<Result<_, _>>()?;
+            }
+            "style" => {
+                let name = string(field)?;
+                if hayagriva::archive::ArchivedStyle::by_name(&name).is_none() {
+                    let message = format!(
+                        "`{name}` is not a citation style built into hayagriva, such as `ieee`, \
+                         `apa` or `chicago-author-date`"
+                    );
+                    return Err(node_error(field, &message));
+                }
+                style = Some(name);
+            }
+            _ => return Err(node_error(field, "is not a known bibliography field")),
+        }
+    }
+    if files.is_empty() {
+        return Err(node_error(
+            node,
+            "needs `files` listing at least one BibLaTeX file",
+        ));
+    }
+    Ok(BibliographyConfig {
+        files,
+        style: style.unwrap_or_else(|| "ieee".to_owned()),
+    })
+}
+
+/// A path relative to the project, such as a theme or BibLaTeX file.
+fn project_path(node: &KdlNode, path: &str) -> Result<PathBuf, SourceError> {
+    let is_relative = !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)));
+    if !is_relative {
+        return Err(node_error(
+            node,
+            "must be a path relative to the project, without `..`",
+        ));
+    }
+    Ok(PathBuf::from(path))
 }
 
 fn parse_taxonomy(node: &KdlNode) -> Result<TaxonomyConfig, SourceError> {
@@ -676,6 +732,48 @@ collection "notes" {
         );
         assert!(
             message("highlight { theme \"a\"; }\nhighlight { theme \"b\"; }")
+                .contains("more than once")
+        );
+    }
+
+    #[test]
+    fn parses_bibliography() {
+        let config = parse_config(
+            "site { title \"a\"; }\nbibliography {\n    files \"refs.bib\" \"more/papers.bib\"\n    style \"apa\"\n}",
+        )
+        .unwrap();
+        assert_eq!(
+            config.bibliography,
+            Some(BibliographyConfig {
+                files: vec![PathBuf::from("refs.bib"), PathBuf::from("more/papers.bib")],
+                style: "apa".to_owned(),
+            })
+        );
+        let config =
+            parse_config("site { title \"a\"; }\nbibliography { files \"refs.bib\"; }").unwrap();
+        assert_eq!(config.bibliography.unwrap().style, "ieee");
+        assert_eq!(
+            parse_config("site { title \"a\"; }").unwrap().bibliography,
+            None
+        );
+
+        let message = |bibliography: &str| {
+            parse_config(&format!("site {{ title \"a\"; }}\n{bibliography}"))
+                .unwrap_err()
+                .message
+        };
+        assert!(message("bibliography { style \"ieee\"; }").contains("needs `files`"));
+        assert!(message("bibliography { files \"../refs.bib\"; }").contains("without `..`"));
+        assert!(
+            message("bibliography { files \"a.bib\"; style \"nope\"; }")
+                .contains("not a citation style")
+        );
+        assert!(
+            message("bibliography { files \"a.bib\"; sort 1; }")
+                .contains("not a known bibliography field")
+        );
+        assert!(
+            message("bibliography { files \"a.bib\"; }\nbibliography { files \"b.bib\"; }")
                 .contains("more than once")
         );
     }
