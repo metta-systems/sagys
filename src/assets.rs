@@ -145,6 +145,13 @@ pub fn find_collisions<'output>(
                 first: first.to_owned(),
                 second: second.to_owned(),
             }
+        } else if first == second {
+            // Only aliases give one source several outputs that can differ just in spelling.
+            ContentError::AliasSpellingCollision {
+                first_output: first_output.to_owned(),
+                second_output: second_output.to_owned(),
+                path: first.to_owned(),
+            }
         } else {
             ContentError::SpellingCollision {
                 first_output: first_output.to_owned(),

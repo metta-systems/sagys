@@ -83,6 +83,18 @@ pub enum ContentError {
         first: PathBuf,
         second: PathBuf,
     },
+    /// One page's outputs, its own and an alias's redirect, that are one file on such systems.
+    #[error(
+        "{}: the alias `{second_output}` differs from `{first_output}` only in letter case or \
+         Unicode normalization, and both are the same file on case-insensitive file systems; \
+         remove the alias",
+        path.display()
+    )]
+    AliasSpellingCollision {
+        first_output: String,
+        second_output: String,
+        path: PathBuf,
+    },
     #[error("cannot copy {}: {source}", path.display())]
     Copy {
         path: PathBuf,

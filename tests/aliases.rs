@@ -113,6 +113,25 @@ fn aliases_differing_from_a_page_only_in_case_are_errors() {
     assert!(!site.has_output(""));
 }
 
+/// Sites migrated from case-insensitive hosts often keep a lowercase alias of their own URL, which
+/// is the page's own file on macOS; the error names the alias rather than the page twice.
+#[test]
+fn aliases_differing_from_their_own_page_only_in_case_are_errors() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ page.title }}"),
+        ("index.md", &page("Home", "", "")),
+        ("Boot.md", &page("Boot", "aliases \"/boot/\"", "")),
+    ]);
+    let error = site.build().unwrap_err();
+    assert!(
+        error.contains(
+            "Boot.md: the alias `boot/index.html` differs from `Boot/index.html` only in letter case"
+        ),
+        "{error}"
+    );
+    assert!(error.contains("remove the alias"), "{error}");
+}
+
 /// Composed `é` and `e` plus a combining accent are one file name on macOS, so the alias would
 /// overwrite the page there.
 #[test]
