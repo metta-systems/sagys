@@ -58,7 +58,7 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
-        run: cargo build --locked --profile dist --target ${{ matrix.target }}
+        run: cargo build --locked --profile release --target ${{ matrix.target }}
 
       - name: Package
         id: package
@@ -75,7 +75,7 @@ jobs:
             archive="${name}.zip"
             (cd dist && 7z a -tzip "$archive" sagys.exe && rm sagys.exe)
           else
-            cp "target/${TARGET}/dist/sagys" dist/
+            cp "target/${TARGET}/release/sagys" dist/
             archive="${name}.tgz"
             (cd dist && tar -czf "$archive" sagys && rm sagys)
           fi
