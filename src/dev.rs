@@ -6,7 +6,7 @@
 //! so built files stay exactly as a production build would write them.
 
 use {
-    crate::{BuildOptions, build_site_with_drafts, config},
+    crate::{BuildOptions, build_site_with_drafts, config, terminal::print_summary},
     chrono::Local,
     notify::{EventKind, RecursiveMode, Watcher},
     percent_encoding::percent_decode_str,
@@ -164,10 +164,7 @@ impl Builder {
             Ok(summary) => {
                 status.generation += 1;
                 status.error = None;
-                for warning in &summary.warnings {
-                    eprintln!("warning: {warning}");
-                }
-                println!("{summary}");
+                print_summary(&summary);
             }
             Err(error) => {
                 let message = error.to_string();

@@ -18,6 +18,7 @@ pub mod search;
 pub mod shortcodes;
 pub mod sitemap;
 pub mod taxonomies;
+pub mod terminal;
 pub mod validation;
 
 use std::{
