@@ -96,6 +96,8 @@ pub struct Site {
     rendered_markdown: Vec<RenderedMarkdown>,
     /// Errors of the render pass, collected so that one failing page does not hide the others.
     render_errors: RenderErrors,
+    /// Problems that do not fail this build, such as published pages linking to drafts.
+    warnings: Vec<String>,
 }
 
 /// Errors raised while pages render. Failing pages render as empty, so every page is rendered and
@@ -410,6 +412,12 @@ impl Site {
                 .chain(template_pages.iter().map(|(output, _)| output.clone()))
                 .collect(),
             base_path: base_path.clone(),
+            // Only present when drafts are published.
+            drafts: pages
+                .iter()
+                .filter(|page| page.metadata.draft)
+                .map(|page| slash_separated(&page.source))
+                .collect(),
         });
         let shortcodes = match &config.shortcodes {
             Some(folder) => {
@@ -428,6 +436,7 @@ impl Site {
         };
         // Render all Markdown now, so every broken link on every page is reported in one go.
         let mut rendered_markdown = Vec::with_capacity(pages.len());
+        let mut warnings = Vec::new();
         // Each page's expanded Markdown, with shortcode HTML in place, for the search index.
         let mut expanded_markdown = Vec::with_capacity(pages.len());
         for page in pages {
@@ -478,7 +487,19 @@ impl Site {
                 }
             };
             match render(&expansion.markdown, &expansion.html) {
-                Ok(rendered) => rendered_markdown.push(rendered),
+                Ok(rendered) => {
+                    // A published page linking to a draft works now, but not without drafts.
+                    if !page.metadata.draft {
+                        warnings.extend(rendered.draft_links.iter().map(|(link, draft)| {
+                            format!(
+                                "{}: link `{link}` points to the draft `{draft}`; a build without \
+                                 drafts will fail",
+                                path.display()
+                            )
+                        }));
+                    }
+                    rendered_markdown.push(rendered);
+                }
                 Err(problems) => {
                     errors.extend(problems.into_iter().map(|message| ContentError::Page {
                         path: path.clone(),
@@ -657,6 +678,7 @@ impl Site {
             generated_files,
             rendered_markdown,
             render_errors: RenderErrors::default(),
+            warnings,
             neighbours,
         })
     }
@@ -749,6 +771,11 @@ impl Site {
             }
         }
         files
+    }
+
+    /// Problems that do not fail this build but would fail a stricter one.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Where [`Site::write_pages`] collects its render errors; check it after writing.

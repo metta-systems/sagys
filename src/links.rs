@@ -17,6 +17,9 @@ pub struct LinkTargets {
     pub assets: HashSet<String>,
     /// The decoded path the site is served under (`""` or `/sub`), prefixed to generated URLs.
     pub base_path: String,
+    /// Sources of the draft pages among `pages`: empty unless drafts are published, since only
+    /// then can a link reach one.
+    pub drafts: HashSet<String>,
 }
 
 /// Where a Markdown link or image should point.
@@ -45,18 +48,7 @@ pub fn resolve_link(
         return Ok(with_base);
     }
 
-    let (base, relative) = match path.strip_prefix('/') {
-        Some(root_relative) => (Path::new(""), root_relative),
-        None => (page_directory, path),
-    };
-    let target = normalize(&base.join(relative))
-        .map(|resolved| {
-            let segments: Vec<_> = resolved
-                .iter()
-                .map(|segment| segment.to_string_lossy())
-                .collect();
-            segments.join("/")
-        })
+    let target = link_target(page_directory, path)
         .ok_or_else(|| format!("link `{url}` points outside the content root"))?;
 
     if is_markdown {
@@ -73,6 +65,34 @@ pub fn resolve_link(
         "link `{url}` points to `{target}`, which is not a published file; link to pages by their \
          `.md` source"
     ))
+}
+
+/// The content-relative, `/`-separated file a relative or root-relative link path points to, or
+/// `None` if it leaves the content root.
+fn link_target(page_directory: &Path, path: &str) -> Option<String> {
+    let (base, relative) = match path.strip_prefix('/') {
+        Some(root_relative) => (Path::new(""), root_relative),
+        None => (page_directory, path),
+    };
+    normalize(&base.join(relative)).map(|resolved| {
+        let segments: Vec<_> = resolved
+            .iter()
+            .map(|segment| segment.to_string_lossy())
+            .collect();
+        segments.join("/")
+    })
+}
+
+/// The source of the draft page a Markdown link points to, if it points to one.
+pub fn linked_draft(targets: &LinkTargets, page_directory: &Path, url: &str) -> Option<String> {
+    if targets.drafts.is_empty() {
+        return None;
+    }
+    let path = &url[..url.find(['#', '?']).unwrap_or(url.len())];
+    if !path.ends_with(".md") || is_external(path) {
+        return None;
+    }
+    link_target(page_directory, path).filter(|target| targets.drafts.contains(target))
 }
 
 /// Whether a URL has a scheme (`https:`, `mailto:`) or is protocol-relative (`//cdn…`).
@@ -148,6 +168,7 @@ mod tests {
                 .map(str::to_owned)
                 .collect(),
             base_path: String::new(),
+            drafts: ["blog/index.md".to_owned()].into(),
         }
     }
 
@@ -157,6 +178,23 @@ mod tests {
 
     fn rewritten(page_directory: &str, url: &str) -> String {
         resolve(page_directory, url).unwrap().unwrap()
+    }
+
+    #[test]
+    fn links_to_drafts_are_recognised() {
+        let targets = targets();
+        let draft = |directory: &str, url: &str| linked_draft(&targets, Path::new(directory), url);
+        assert_eq!(
+            draft("products", "../blog/index.md#top").as_deref(),
+            Some("blog/index.md")
+        );
+        assert_eq!(
+            draft("", "/blog/index.md").as_deref(),
+            Some("blog/index.md")
+        );
+        assert_eq!(draft("", "site.css"), None);
+        assert_eq!(draft("", "/products/metta/index.md"), None);
+        assert_eq!(draft("", "https://example.com/blog/index.md"), None);
     }
 
     #[test]

@@ -180,6 +180,33 @@ fn links_to_drafts_fail_outside_dev() {
     );
 }
 
+/// With drafts published the same link works, so the build succeeds, but it warns about the link
+/// that will break once drafts are left out. Links between drafts go away together and do not warn.
+#[test]
+fn links_to_drafts_warn_when_drafts_are_published() {
+    let site = Site::new(&[
+        ("_layout.html", "{{ content }}"),
+        (
+            "index.md",
+            &page("Home", "", "[Soon](soon.md) and [about](about.md)"),
+        ),
+        ("about.md", &page("About", "", "")),
+        ("soon.md", &page("Soon", "draft #true", "[Later](later.md)")),
+        ("later.md", &page("Later", "draft #true", "")),
+    ]);
+    let summary = site.build_summary(true).unwrap();
+    assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
+    assert!(
+        summary.warnings[0].ends_with(
+            "content/index.md: link `soon.md` points to the draft `soon.md`; a build without \
+             drafts will fail"
+        ),
+        "{}",
+        summary.warnings[0]
+    );
+    assert!(site.build_summary(false).is_err());
+}
+
 #[test]
 fn broken_links_of_every_page_are_reported_together() {
     let site = Site::new(&[

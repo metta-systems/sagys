@@ -63,6 +63,10 @@ A page with `draft #true` in its frontmatter is left out of builds. To preview d
 - its aliases, terms and feed entries disappear with it;
 - **when a draft `index.md` is left out, its children move up to the next ancestor**.
 
+With drafts published, those links work, so `sagys dev --drafts` warns about each link from a
+published page to a draft instead: it names the page and the draft, so you can fix the link before
+a normal build fails on it. Links between drafts do not warn, as they disappear together.
+
 ## Template pages {#template-pages}
 
 Some pages have no Markdown behind them, such as the page a host shows for a missing URL. Write

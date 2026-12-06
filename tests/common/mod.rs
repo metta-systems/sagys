@@ -85,15 +85,16 @@ impl Site {
         self.build_into(&self.root.path().join("dist"))
     }
 
-    /// Build into `dist/`, returning what was published.
+    /// Build into `dist/`, with or without drafts, returning what was published.
     #[allow(dead_code, reason = "used by some test crates only")]
-    pub fn build_summary(&self) -> Result<sagys::BuildSummary, String> {
+    pub fn build_summary(&self, include_drafts: bool) -> Result<sagys::BuildSummary, String> {
         let options = BuildOptions {
             output_dir: self.root.path().join("dist"),
             static_dir: self.root.path().join("static"),
             cache_dir: self.root.path().join("cache"),
         };
-        build_site(self.root.path(), &options).map_err(|error| error.to_string())
+        sagys::build_site_with_drafts(self.root.path(), &options, include_drafts)
+            .map_err(|error| error.to_string())
     }
 
     /// Build with a chosen output directory.

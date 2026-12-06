@@ -164,6 +164,9 @@ impl Builder {
             Ok(summary) => {
                 status.generation += 1;
                 status.error = None;
+                for warning in &summary.warnings {
+                    eprintln!("warning: {warning}");
+                }
                 println!("{summary}");
             }
             Err(error) => {

@@ -62,7 +62,12 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse(&arguments) {
         Ok(Command::Build) => sagys::build_site(Path::new("."), &sagys::BuildOptions::default())
-            .map(|summary| println!("{summary}")),
+            .map(|summary| {
+                for warning in &summary.warnings {
+                    eprintln!("warning: {warning}");
+                }
+                println!("{summary}");
+            }),
         Ok(Command::Dev(options)) => dev::run(Path::new("."), &options),
         Ok(Command::Help) => {
             println!("{USAGE}");

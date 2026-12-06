@@ -4,7 +4,7 @@
 use {
     crate::{
         bibliography::{Bibliography, Reference},
-        links::{LinkTargets, escape, resolve_link},
+        links::{LinkTargets, escape, linked_draft, resolve_link},
         shortcodes::{
             Piece, has_placeholder, replace_placeholders, split_placeholders, strip_placeholders,
             whole_placeholder,
@@ -126,6 +126,8 @@ pub struct RenderedMarkdown {
     pub word_count: usize,
     /// The entries the page cites with `[@key]`, in the citation style's order.
     pub references: Vec<Reference>,
+    /// Links to draft pages, as `(link, draft source)`: they work only while drafts are published.
+    pub draft_links: Vec<(String, String)>,
 }
 
 /// Highlights code blocks with one theme, emitting CSS classes instead of inline styles.
@@ -282,7 +284,11 @@ fn render(
         .sum();
 
     let mut problems = Vec::new();
-    let rewrite = |url: &CowStr, problems: &mut Vec<String>| -> CowStr<'static> {
+    let mut draft_links = Vec::new();
+    let mut rewrite = |url: &CowStr, problems: &mut Vec<String>| -> CowStr<'static> {
+        if let Some(draft) = linked_draft(targets, page_directory, url) {
+            draft_links.push((url.to_string(), draft));
+        }
         match resolve_link(targets, page_directory, url) {
             Ok(Some(rewritten)) => rewritten.into(),
             Ok(None) => url.to_string().into(),
@@ -488,6 +494,7 @@ fn render(
         code_languages,
         word_count,
         references,
+        draft_links,
     })
 }
 

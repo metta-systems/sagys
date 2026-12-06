@@ -116,7 +116,7 @@ fn a_build_reports_what_it_published() {
         ("logo.svg", "<svg/>"),
         ("static/robots.txt", "User-agent: *"),
     ]);
-    let summary = site.build_summary().unwrap();
+    let summary = site.build_summary(false).unwrap();
     // Home, the blog's two pages, its two posts, and 404.html.
     assert_eq!(summary.pages, 6);
     assert_eq!(summary.redirects, 1);

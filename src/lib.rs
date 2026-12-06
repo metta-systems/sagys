@@ -28,7 +28,7 @@ use std::{
 };
 
 /// What a successful build published.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildSummary {
     /// Rendered pages: content pages, later pages of collections, taxonomy and `.shtml` pages.
     pub pages: usize,
@@ -37,6 +37,9 @@ pub struct BuildSummary {
     /// Every other file: assets, static files, compiled CSS, feeds, the sitemap, the search index.
     pub files: usize,
     pub duration: Duration,
+    /// Problems that did not fail this build, such as published pages linking to drafts, which
+    /// would fail a build without drafts.
+    pub warnings: Vec<String>,
 }
 
 impl fmt::Display for BuildSummary {
@@ -119,6 +122,7 @@ pub fn build_site_with_drafts(
     let template_page_count = template_pages.len();
     generated_files.extend(template_pages);
     let sources = site.output_sources();
+    let warnings = site.warnings().to_vec();
     let render_errors = site.render_errors();
     let staging = publish::staging_dir(&options.cache_dir);
 
@@ -163,6 +167,7 @@ pub fn build_site_with_drafts(
         redirects: redirects.len(),
         files: other_files,
         duration: started.elapsed(),
+        warnings,
     })
 }
 
@@ -178,6 +183,7 @@ mod tests {
                 redirects,
                 files,
                 duration: Duration::from_millis(439),
+                warnings: Vec::new(),
             }
             .to_string()
         };
