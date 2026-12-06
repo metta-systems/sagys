@@ -444,6 +444,7 @@ fn parse_taxonomy(node: &KdlNode) -> Result<TaxonomyConfig, SourceError> {
         "slug",
         "weight",
         "draft",
+        "math",
         "aliases",
         "extra",
         "url",

@@ -2,7 +2,8 @@
 
 use {
     elasticlunr::Index,
-    pulldown_cmark::{Event, Options, Parser, TagEnd},
+    crate::markdown::parser_options,
+    pulldown_cmark::{Event, Parser, TagEnd},
 };
 
 /// One page in the index.
@@ -15,17 +16,18 @@ pub struct SearchDocument {
     pub body: String,
 }
 
-/// The plain text of Markdown: words and code, without markup or raw HTML, whitespace collapsed.
-pub fn plain_text(markdown: &str) -> String {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_HEADING_ATTRIBUTES;
+/// The plain text of Markdown: words, code and TeX math, without markup or raw HTML, whitespace
+/// collapsed. `math` is the page's `math` field.
+pub fn plain_text(markdown: &str, math: bool) -> String {
     let mut text = String::new();
-    for event in Parser::new_ext(markdown, options) {
+    for event in Parser::new_ext(markdown, parser_options(math)) {
         match event {
             Event::Text(part) | Event::Code(part) => text.push_str(&part),
+            Event::InlineMath(tex) | Event::DisplayMath(tex) => {
+                text.push(' ');
+                text.push_str(&tex);
+                text.push(' ');
+            }
             Event::SoftBreak | Event::HardBreak | Event::Rule => text.push(' '),
             // Keep words of neighbouring blocks and cells apart.
             Event::End(
@@ -70,9 +72,20 @@ mod tests {
     fn plain_text_drops_markup_but_keeps_words_apart() {
         assert_eq!(
             plain_text(
-                "# Title\n\nSome *emphasis* and `code`.\nNext line.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| c | d |\n\n<div>raw</div>\n\n```rust\nfn main() {}\n```"
+                "# Title\n\nSome *emphasis* and `code`.\nNext line.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| c | d |\n\n<div>raw</div>\n\n```rust\nfn main() {}\n```",
+                false
             ),
             "Title Some emphasis and code. Next line. one two a b c d fn main() {}"
+        );
+    }
+
+    #[test]
+    fn math_is_indexed_as_its_tex_only_on_math_pages() {
+        let markdown = "Load via $g_i(vaddr)$:\n\n$$2^{12}$$";
+        assert_eq!(plain_text(markdown, true), "Load via g_i(vaddr) : 2^{12}");
+        assert_eq!(
+            plain_text(markdown, false),
+            "Load via $g_i(vaddr)$: $$2^{12}$$"
         );
     }
 

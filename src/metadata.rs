@@ -28,6 +28,8 @@ pub struct Metadata {
     pub weight: Option<i64>,
     pub tags: Vec<String>,
     pub draft: bool,
+    /// Whether `$…$` and `$$…$$` in the body are TeX math, rendered as MathML.
+    pub math: bool,
     pub aliases: Vec<String>,
     /// Arbitrary author data, available to templates as is.
     pub extra: BTreeMap<String, Value>,
@@ -108,6 +110,7 @@ fn parse_metadata(frontmatter: &str, taxonomies: &[String]) -> Result<Metadata, 
             "weight" => metadata.weight = Some(integer(node)?),
             "tags" => metadata.tags = strings(node)?,
             "draft" => metadata.draft = boolean(node)?,
+            "math" => metadata.math = boolean(node)?,
             "aliases" => metadata.aliases = aliases(node)?,
             "extra" => metadata.extra = value_map(node)?,
             declared if taxonomies.iter().any(|taxonomy| taxonomy == declared) => {
@@ -200,6 +203,7 @@ slug "metta-os"
 weight -10
 tags "rust" "kernel"
 draft #true
+math #true
 aliases "/old/" "/older/"
 extra logo="logo.svg"
 "#,
@@ -218,6 +222,7 @@ extra logo="logo.svg"
         assert_eq!(metadata.weight, Some(-10));
         assert_eq!(metadata.tags, ["rust", "kernel"]);
         assert!(metadata.draft);
+        assert!(metadata.math);
         assert_eq!(metadata.aliases, ["/old/", "/older/"]);
         assert_eq!(metadata.extra["logo"].as_str(), Some("logo.svg"));
     }

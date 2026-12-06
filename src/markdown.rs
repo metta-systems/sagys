@@ -10,6 +10,7 @@ use {
             whole_placeholder,
         },
     },
+    math_core::{LatexToMathML, MathCoreConfig, MathDisplay},
     giallo::{HighlightOptions, HtmlRenderer, Registry, ThemeVariant, parse_markdown_fence},
     pulldown_cmark::{
         BrokenLink, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag,
@@ -18,6 +19,7 @@ use {
     std::{
         collections::{BTreeSet, HashMap, HashSet},
         path::Path,
+        sync::LazyLock,
     },
 };
 
@@ -197,6 +199,42 @@ impl CodeBlockRenderer for Highlighter {
     }
 }
 
+/// The Markdown extensions every page gets; `math` adds `$…$` and `$$…$$` TeX math, which pages
+/// opt into with `math #true` so that dollar signs elsewhere stay text.
+pub fn parser_options(math: bool) -> Options {
+    let mut options = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_HEADING_ATTRIBUTES;
+    options.set(Options::ENABLE_MATH, math);
+    options
+}
+
+/// What rendering a page's Markdown needs besides the Markdown itself.
+#[derive(Clone, Copy)]
+pub struct PageContext<'a> {
+    /// Where the page's relative links and images are resolved from.
+    pub page_directory: &'a Path,
+    pub targets: &'a LinkTargets,
+    pub code_blocks: &'a CodeBlockRenderers,
+    pub bibliography: Option<&'a Bibliography>,
+    /// Whether `$…$` and `$$…$$` are TeX math, rendered as MathML: the page's `math` field.
+    pub math: bool,
+}
+
+/// TeX math as MathML Core, which browsers render natively, so pages need no math script.
+fn tex_to_mathml(tex: &str, display: MathDisplay) -> Result<String, String> {
+    static CONVERTER: LazyLock<LatexToMathML> = LazyLock::new(|| {
+        LatexToMathML::new(MathCoreConfig::default(), Vec::new())
+            .expect("no custom macros to fail on")
+    });
+    CONVERTER
+        .convert_with_local_state(tex, display)
+        .map(|converted| converted.mathml)
+        .map_err(|error| format!("cannot render the math `{tex}`: {error}"))
+}
+
 /// Whether a link without a definition is a citation, `[@key]`, and so not plain text.
 fn is_citation(link: &BrokenLink) -> bool {
     link.link_type == LinkType::Shortcut && link.reference.trim_start().starts_with('@')
@@ -207,42 +245,20 @@ fn is_citation(link: &BrokenLink) -> bool {
 /// holds the HTML output of the page's shortcodes, which replaces their placeholders.
 pub fn render_markdown(
     markdown: &str,
-    page_directory: &Path,
-    targets: &LinkTargets,
-    code_blocks: &CodeBlockRenderers,
-    bibliography: Option<&Bibliography>,
+    context: &PageContext,
     shortcode_html: &[String],
 ) -> Result<RenderedMarkdown, Vec<String>> {
-    render(
-        markdown,
-        page_directory,
-        targets,
-        code_blocks,
-        bibliography,
-        shortcode_html,
-        Part::Page,
-    )
+    render(markdown, context, shortcode_html, Part::Page)
 }
 
 /// Render part of a page, such as the body of a shortcode, like [`render_markdown`] but without
 /// an excerpt: the page's own excerpt anchor must stay unique.
 pub fn render_markdown_fragment(
     markdown: &str,
-    page_directory: &Path,
-    targets: &LinkTargets,
-    code_blocks: &CodeBlockRenderers,
-    bibliography: Option<&Bibliography>,
+    context: &PageContext,
     shortcode_html: &[String],
 ) -> Result<RenderedMarkdown, Vec<String>> {
-    render(
-        markdown,
-        page_directory,
-        targets,
-        code_blocks,
-        bibliography,
-        shortcode_html,
-        Part::Fragment,
-    )
+    render(markdown, context, shortcode_html, Part::Fragment)
 }
 
 /// What is being rendered: a whole page gets an excerpt, a fragment of one does not.
@@ -254,18 +270,18 @@ enum Part {
 
 fn render(
     markdown: &str,
-    page_directory: &Path,
-    targets: &LinkTargets,
-    code_blocks: &CodeBlockRenderers,
-    bibliography: Option<&Bibliography>,
+    context: &PageContext,
     shortcode_html: &[String],
     part: Part,
 ) -> Result<RenderedMarkdown, Vec<String>> {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_HEADING_ATTRIBUTES;
+    let PageContext {
+        page_directory,
+        targets,
+        code_blocks,
+        bibliography,
+        math,
+    } = *context;
+    let options = parser_options(math);
     // A citation becomes a link to its label, `@key…`, recognised below by its link type.
     let mut citations_as_links = |link: BrokenLink| {
         is_citation(&link).then(|| (link.reference.to_string().into(), "".into()))
@@ -279,6 +295,8 @@ fn render(
             Event::Text(text) | Event::Code(text) => {
                 strip_placeholders(text).split_whitespace().count()
             }
+            // A formula reads as one word, however long its TeX.
+            Event::InlineMath(_) | Event::DisplayMath(_) => 1,
             _ => 0,
         })
         .sum();
@@ -440,6 +458,14 @@ fn render(
                     None => output.push(events[index].clone()),
                 }
             }
+            Event::InlineMath(tex) => match tex_to_mathml(tex, MathDisplay::Inline) {
+                Ok(mathml) => output.push(Event::InlineHtml(mathml.into())),
+                Err(problem) => problems.push(problem),
+            },
+            Event::DisplayMath(tex) => match tex_to_mathml(tex, MathDisplay::Block) {
+                Ok(mathml) => output.push(Event::InlineHtml(mathml.into())),
+                Err(problem) => problems.push(problem),
+            },
             event => output.push(event.clone()),
         }
         index += 1;
@@ -569,10 +595,13 @@ mod tests {
     fn render_with(markdown: &str, code_blocks: &CodeBlockRenderers) -> RenderedMarkdown {
         render_markdown(
             markdown,
-            Path::new(""),
-            &LinkTargets::default(),
-            code_blocks,
-            None,
+            &PageContext {
+                page_directory: Path::new(""),
+                targets: &LinkTargets::default(),
+                code_blocks,
+                bibliography: None,
+                math: false,
+            },
             &[],
         )
         .unwrap()
@@ -797,10 +826,13 @@ mod tests {
         code_blocks.set_fallback(Shouting);
         let problems = render_markdown(
             "```text,x\nplease fail\n```",
-            Path::new(""),
-            &LinkTargets::default(),
-            &code_blocks,
-            None,
+            &PageContext {
+                page_directory: Path::new(""),
+                targets: &LinkTargets::default(),
+                code_blocks: &code_blocks,
+                bibliography: None,
+                math: false,
+            },
             &[],
         )
         .unwrap_err();
@@ -819,10 +851,13 @@ mod tests {
         .unwrap();
         render_markdown(
             markdown,
-            Path::new(""),
-            &LinkTargets::default(),
-            &CodeBlockRenderers::default(),
-            Some(&bibliography),
+            &PageContext {
+                page_directory: Path::new(""),
+                targets: &LinkTargets::default(),
+                code_blocks: &CodeBlockRenderers::default(),
+                bibliography: Some(&bibliography),
+                math: false,
+            },
             &[],
         )
     }
@@ -871,10 +906,13 @@ mod tests {
         );
         let problems = render_markdown(
             "See [@clark85].",
-            Path::new(""),
-            &LinkTargets::default(),
-            &CodeBlockRenderers::default(),
-            None,
+            &PageContext {
+                page_directory: Path::new(""),
+                targets: &LinkTargets::default(),
+                code_blocks: &CodeBlockRenderers::default(),
+                bibliography: None,
+                math: false,
+            },
             &[],
         )
         .unwrap_err();
@@ -900,10 +938,13 @@ mod tests {
         );
         let rendered = render_markdown(
             &markdown,
-            Path::new(""),
-            &LinkTargets::default(),
-            &CodeBlockRenderers::default(),
-            None,
+            &PageContext {
+                page_directory: Path::new(""),
+                targets: &LinkTargets::default(),
+                code_blocks: &CodeBlockRenderers::default(),
+                bibliography: None,
+                math: false,
+            },
             &html,
         )
         .unwrap();
@@ -923,10 +964,13 @@ mod tests {
     fn fragments_have_no_excerpt() {
         let rendered = render_markdown_fragment(
             "First.\n\nSecond.\n\n<!-- more -->\n\nThird.",
-            Path::new(""),
-            &LinkTargets::default(),
-            &CodeBlockRenderers::default(),
-            None,
+            &PageContext {
+                page_directory: Path::new(""),
+                targets: &LinkTargets::default(),
+                code_blocks: &CodeBlockRenderers::default(),
+                bibliography: None,
+                math: false,
+            },
             &[],
         )
         .unwrap();
@@ -937,6 +981,61 @@ mod tests {
             rendered.html
         );
         assert!(rendered.html.contains("<!-- more -->"), "{}", rendered.html);
+    }
+
+    fn render_math(markdown: &str, math: bool) -> Result<RenderedMarkdown, Vec<String>> {
+        render_markdown_fragment(
+            markdown,
+            &PageContext {
+                page_directory: Path::new(""),
+                targets: &LinkTargets::default(),
+                code_blocks: &CodeBlockRenderers::default(),
+                bibliography: None,
+                math,
+            },
+            &[],
+        )
+    }
+
+    #[test]
+    fn math_pages_render_tex_as_mathml() {
+        let rendered = render_math(
+            "Pages map $r = f_i(c)$, not `$code$`.\n\n$$2^{12} = 4096$$",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            rendered.html,
+            concat!(
+                "<p>Pages map <math><mi>r</mi><mo>=</mo><msub><mi>f</mi><mi>i</mi></msub>",
+                "<mo stretchy=\"false\">(</mo><mi>c</mi><mo stretchy=\"false\">)</mo></math>, ",
+                "not <code>$code$</code>.</p>\n",
+                "<p><math display=\"block\"><msup><mn>2</mn><mn>12</mn></msup>",
+                "<mo>=</mo><mn>4096</mn></math></p>\n",
+            )
+        );
+        // `Pages map`, `, not`, the code and `.` are six words; each formula is one more.
+        assert_eq!(rendered.word_count, 8);
+    }
+
+    #[test]
+    fn dollars_are_text_unless_the_page_opts_into_math() {
+        assert_eq!(
+            render_math("launch $QEMU and $ARGS, costs $5 or $6", false)
+                .unwrap()
+                .html,
+            "<p>launch $QEMU and $ARGS, costs $5 or $6</p>\n"
+        );
+    }
+
+    #[test]
+    fn bad_math_is_reported() {
+        let problems = render_math("Broken $\\frac{1}$ here.", true).unwrap_err();
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0].starts_with("cannot render the math `\\frac{1}`: "),
+            "{problems:?}"
+        );
     }
 
     #[test]

@@ -11,11 +11,12 @@ use {
     crate::{
         kdl_fields::{scalar, syntax_error},
         links::LinkTargets,
+        markdown::parser_options,
         rendering::{asset_url, describe_template_error, format_value, page_url_of},
     },
     kdl::KdlDocument,
     minijinja::{Environment, State, UndefinedBehavior, Value, path_loader},
-    pulldown_cmark::{Event, Options, Parser, Tag},
+    pulldown_cmark::{Event, Parser, Tag},
     std::{
         collections::{BTreeMap, HashMap},
         fs,
@@ -167,12 +168,7 @@ pub fn expand(
 
 /// Byte ranges of code blocks and inline code, where calls are text.
 fn code_ranges(markdown: &str) -> Vec<Range<usize>> {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_HEADING_ATTRIBUTES;
-    Parser::new_ext(markdown, options)
+    Parser::new_ext(markdown, parser_options(false))
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
             Event::Start(Tag::CodeBlock(_)) | Event::Code(_) => Some(range),

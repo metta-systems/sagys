@@ -20,7 +20,7 @@ use {
         links::{LinkTargets, normalize},
         markdown::{
             CodeBlockRenderers, Highlighter, MermaidRenderer, RenderedMarkdown, TocEntry,
-            render_markdown, render_markdown_fragment,
+            PageContext, render_markdown, render_markdown_fragment,
         },
         routing::{escape_url_syntax, route_output, route_url},
         search::{SearchDocument, plain_text, search_index},
@@ -442,26 +442,19 @@ impl Site {
         for page in pages {
             let page_directory = page.source.parent().unwrap_or(Path::new(""));
             let path = content_root.join(&page.source);
+            let context = PageContext {
+                page_directory,
+                targets: &link_targets,
+                code_blocks: &code_blocks,
+                bibliography: bibliography.as_ref(),
+                math: page.metadata.math,
+            };
             let render = |markdown: &str, shortcode_html: &[String]| {
-                render_markdown(
-                    markdown,
-                    page_directory,
-                    &link_targets,
-                    &code_blocks,
-                    bibliography.as_ref(),
-                    shortcode_html,
-                )
+                render_markdown(markdown, &context, shortcode_html)
             };
             let render_body = |markdown: &str, shortcode_html: &[String]| {
-                render_markdown_fragment(
-                    markdown,
-                    page_directory,
-                    &link_targets,
-                    &code_blocks,
-                    bibliography.as_ref(),
-                    shortcode_html,
-                )
-                .map(|rendered| rendered.html)
+                render_markdown_fragment(markdown, &context, shortcode_html)
+                    .map(|rendered| rendered.html)
             };
             let frontmatter = frontmatter_value(page, &page_url(page), &taxonomy_names);
             let expansion = match expand(
@@ -558,7 +551,7 @@ impl Site {
                 .map(|(page, markdown)| SearchDocument {
                     url: page_url(page),
                     title: page.metadata.title.clone(),
-                    body: plain_text(markdown),
+                    body: plain_text(markdown, page.metadata.math),
                 })
                 .collect();
             let reserved = generated_files
@@ -1436,6 +1429,7 @@ fn generated_page_value(title: Value, url: Value, taxonomy_names: &[String]) -> 
         ("weight", Value::from(())),
         ("tags", Value::from(Vec::<Value>::new())),
         ("draft", Value::from(false)),
+        ("math", Value::from(false)),
         ("extra", Value::from_pairs(Vec::<(String, Value)>::new())),
         ("summary", Value::from(())),
         ("word_count", Value::from(0)),
@@ -1496,6 +1490,7 @@ fn frontmatter_fields(page: &ContentPage, url: &str) -> Vec<(&'static str, Value
         ("weight", Value::from(metadata.weight)),
         ("tags", Value::from(metadata.tags.clone())),
         ("draft", Value::from(metadata.draft)),
+        ("math", Value::from(metadata.math)),
         ("extra", Value::from_pairs(metadata.extra.clone())),
         ("url", Value::from(url)),
         // `/`-separated on every platform, like the template names templates compare it with.
