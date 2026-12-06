@@ -195,6 +195,7 @@ mod tests {
                 ..Metadata::default()
             },
             markdown: String::new(),
+            markdown_line: 0,
             modified: None,
         }
     }

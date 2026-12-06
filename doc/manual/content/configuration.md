@@ -47,6 +47,8 @@ bibliography {
     files "references.bib"
     style "ieee"
 }
+
+shortcodes "shortcodes"
 ```
 
 ## `site`
@@ -113,3 +115,8 @@ Optional. See [citations](content/markdown.md#citations).
 |---|---|
 | `files` | **Required.** One or more BibLaTeX files, relative to the project root. A key defined twice, even in different files, is an error. |
 | `style` | A citation style built into [hayagriva](https://github.com/typst/hayagriva), such as `ieee` (default), `apa`, `chicago-author-date` or `alphanumeric`. |
+
+## `shortcodes`
+
+Optional. The folder of [shortcode](content/shortcodes.md) templates, relative to the project root,
+as in `shortcodes "shortcodes"`. Without it, a shortcode call in a page fails the build.

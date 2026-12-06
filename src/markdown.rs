@@ -5,6 +5,10 @@ use {
     crate::{
         bibliography::{Bibliography, Reference},
         links::{LinkTargets, escape, resolve_link},
+        shortcodes::{
+            Piece, has_placeholder, replace_placeholders, split_placeholders, strip_placeholders,
+            whole_placeholder,
+        },
     },
     giallo::{HighlightOptions, HtmlRenderer, Registry, ThemeVariant, parse_markdown_fence},
     pulldown_cmark::{
@@ -197,13 +201,63 @@ fn is_citation(link: &BrokenLink) -> bool {
 }
 
 /// Render one page's Markdown. Links and images are resolved from `page_directory`; every problem
-/// (broken links, failed code blocks, unknown citations) is returned at once.
+/// (broken links, failed code blocks, unknown citations) is returned at once. `shortcode_html`
+/// holds the HTML output of the page's shortcodes, which replaces their placeholders.
 pub fn render_markdown(
     markdown: &str,
     page_directory: &Path,
     targets: &LinkTargets,
     code_blocks: &CodeBlockRenderers,
     bibliography: Option<&Bibliography>,
+    shortcode_html: &[String],
+) -> Result<RenderedMarkdown, Vec<String>> {
+    render(
+        markdown,
+        page_directory,
+        targets,
+        code_blocks,
+        bibliography,
+        shortcode_html,
+        Part::Page,
+    )
+}
+
+/// Render part of a page, such as the body of a shortcode, like [`render_markdown`] but without
+/// an excerpt: the page's own excerpt anchor must stay unique.
+pub fn render_markdown_fragment(
+    markdown: &str,
+    page_directory: &Path,
+    targets: &LinkTargets,
+    code_blocks: &CodeBlockRenderers,
+    bibliography: Option<&Bibliography>,
+    shortcode_html: &[String],
+) -> Result<RenderedMarkdown, Vec<String>> {
+    render(
+        markdown,
+        page_directory,
+        targets,
+        code_blocks,
+        bibliography,
+        shortcode_html,
+        Part::Fragment,
+    )
+}
+
+/// What is being rendered: a whole page gets an excerpt, a fragment of one does not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Page,
+    Fragment,
+}
+
+fn render(
+    markdown: &str,
+    page_directory: &Path,
+    targets: &LinkTargets,
+    code_blocks: &CodeBlockRenderers,
+    bibliography: Option<&Bibliography>,
+    shortcode_html: &[String],
+    part: Part,
 ) -> Result<RenderedMarkdown, Vec<String>> {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
@@ -220,7 +274,9 @@ pub fn render_markdown(
     let word_count = events
         .iter()
         .map(|event| match event {
-            Event::Text(text) | Event::Code(text) => text.split_whitespace().count(),
+            Event::Text(text) | Event::Code(text) => {
+                strip_placeholders(text).split_whitespace().count()
+            }
             _ => 0,
         })
         .sum();
@@ -250,7 +306,8 @@ pub fn render_markdown(
     while index < events.len() {
         match &events[index] {
             Event::Html(text)
-                if summary_end.is_none()
+                if part == Part::Page
+                    && summary_end.is_none()
                     && is_summary_marker(text)
                     && matches!(output.last(), Some(Event::Start(Tag::HtmlBlock))) =>
             {
@@ -278,6 +335,36 @@ pub fn render_markdown(
                     classes: classes.clone(),
                     attrs: attrs.clone(),
                 }));
+            }
+            // A shortcode alone in a paragraph replaces it, so block HTML is not wrapped in `<p>`.
+            Event::Text(text)
+                if matches!(output.last(), Some(Event::Start(Tag::Paragraph)))
+                    && matches!(events.get(index + 1), Some(Event::End(TagEnd::Paragraph)))
+                    && whole_placeholder(text, shortcode_html).is_some() =>
+            {
+                let html = whole_placeholder(text, shortcode_html).expect("checked above");
+                output.pop();
+                output.push(Event::Html(format!("{html}\n").into()));
+                // Skip the paragraph's end.
+                index += 1;
+            }
+            Event::Text(text) if has_placeholder(text) => {
+                for piece in split_placeholders(text, shortcode_html) {
+                    output.push(match piece {
+                        Piece::Text(text) => Event::Text(text.to_owned().into()),
+                        Piece::Html(html) => Event::InlineHtml(html.to_owned().into()),
+                    });
+                }
+            }
+            Event::Html(text) if has_placeholder(text) => {
+                output.push(Event::Html(
+                    replace_placeholders(text, shortcode_html).into(),
+                ));
+            }
+            Event::InlineHtml(text) if has_placeholder(text) => {
+                output.push(Event::InlineHtml(
+                    replace_placeholders(text, shortcode_html).into(),
+                ));
             }
             Event::Start(Tag::Link {
                 link_type: LinkType::ShortcutUnknown,
@@ -376,7 +463,8 @@ pub fn render_markdown(
     // Without a marker the excerpt is everything up to the first top-level paragraph, and the
     // anchor goes after it, so "read more" links work on every page that has an excerpt.
     // A page that ends with that paragraph has nothing more to read, so it gets no excerpt.
-    if summary_end.is_none()
+    if part == Part::Page
+        && summary_end.is_none()
         && let Some(end) = first_paragraph_end(&output)
         && end < output.len()
     {
@@ -448,7 +536,7 @@ fn heading_text(events: &[Event]) -> String {
     for event in events {
         match event {
             Event::End(TagEnd::Heading(_)) => break,
-            Event::Text(part) | Event::Code(part) => text.push_str(part),
+            Event::Text(part) | Event::Code(part) => text.push_str(&strip_placeholders(part)),
             _ => {}
         }
     }
@@ -478,6 +566,7 @@ mod tests {
             &LinkTargets::default(),
             code_blocks,
             None,
+            &[],
         )
         .unwrap()
     }
@@ -705,6 +794,7 @@ mod tests {
             &LinkTargets::default(),
             &code_blocks,
             None,
+            &[],
         )
         .unwrap_err();
         assert_eq!(problems, ["cannot shout `text,x`"]);
@@ -726,6 +816,7 @@ mod tests {
             &LinkTargets::default(),
             &CodeBlockRenderers::default(),
             Some(&bibliography),
+            &[],
         )
     }
 
@@ -777,12 +868,68 @@ mod tests {
             &LinkTargets::default(),
             &CodeBlockRenderers::default(),
             None,
+            &[],
         )
         .unwrap_err();
         assert_eq!(
             problems,
             ["`[@clark85]` is a citation, but `site.kdl` has no `bibliography`"]
         );
+    }
+
+    #[test]
+    fn shortcode_html_replaces_its_placeholders() {
+        let html = [
+            "<iframe src=\"v\"></iframe>".to_owned(),
+            "<b>badge</b>".to_owned(),
+        ];
+        let placeholder = |index: usize| format!("\u{E000}{index}\u{E001}");
+        let markdown = format!(
+            "{}\n\nA {} in text.\n\n<div>{}</div>\n\n# Title {}",
+            placeholder(0),
+            placeholder(1),
+            placeholder(1),
+            placeholder(1)
+        );
+        let rendered = render_markdown(
+            &markdown,
+            Path::new(""),
+            &LinkTargets::default(),
+            &CodeBlockRenderers::default(),
+            None,
+            &html,
+        )
+        .unwrap();
+        assert_eq!(
+            rendered.html,
+            concat!(
+                "<iframe src=\"v\"></iframe>\n",
+                "<p>A <b>badge</b> in text.</p>\n",
+                "<span id=\"continue-reading\"></span>\n",
+                "<div><b>badge</b></div>\n",
+                "<h1 id=\"title\">Title <b>badge</b></h1>\n",
+            )
+        );
+    }
+
+    #[test]
+    fn fragments_have_no_excerpt() {
+        let rendered = render_markdown_fragment(
+            "First.\n\nSecond.\n\n<!-- more -->\n\nThird.",
+            Path::new(""),
+            &LinkTargets::default(),
+            &CodeBlockRenderers::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(rendered.summary, None);
+        assert!(
+            !rendered.html.contains(CONTINUE_READING_ID),
+            "{}",
+            rendered.html
+        );
+        assert!(rendered.html.contains("<!-- more -->"), "{}", rendered.html);
     }
 
     #[test]

@@ -24,6 +24,8 @@ pub struct ContentPage {
     pub metadata: Metadata,
     /// Markdown without frontmatter.
     pub markdown: String,
+    /// Lines of the source file before `markdown`, to turn positions in it into file lines.
+    pub markdown_line: usize,
     /// The source file's modification time, to the second, if the platform reports one.
     pub modified: Option<OffsetDateTime>,
 }
@@ -200,6 +202,7 @@ fn load_page(
         route_path,
         metadata,
         markdown: markdown.to_owned(),
+        markdown_line: text[..text.len() - markdown.len()].matches('\n').count(),
         modified,
     }))
 }
@@ -277,6 +280,8 @@ mod tests {
             ]
         );
         assert!(pages.iter().all(|page| page.markdown == "Body"));
+        // `Body` is on the fourth line: three lines of frontmatter come before it.
+        assert!(pages.iter().all(|page| page.markdown_line == 3));
     }
 
     #[test]

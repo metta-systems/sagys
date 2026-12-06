@@ -42,6 +42,8 @@ pub struct SiteConfig {
     pub search: Option<SearchConfig>,
     /// BibLaTeX files for `[@key]` citations; without it, citations are errors.
     pub bibliography: Option<BibliographyConfig>,
+    /// Project-relative folder of shortcode templates; without it, shortcode calls are errors.
+    pub shortcodes: Option<PathBuf>,
 }
 
 /// The site's BibLaTeX files and the citation style.
@@ -182,6 +184,18 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
                 }
                 config.highlight = Some(parse_highlight(node)?);
             }
+            "shortcodes" => {
+                if config.shortcodes.is_some() {
+                    return Err(node_error(node, "is specified more than once"));
+                }
+                if node.children().is_some() {
+                    return Err(node_error(
+                        node,
+                        "takes one folder, as in `shortcodes \"shortcodes\"`",
+                    ));
+                }
+                config.shortcodes = Some(project_path(node, &string(node)?)?);
+            }
             "bibliography" => {
                 if config.bibliography.is_some() {
                     return Err(node_error(node, "is specified more than once"));
@@ -199,7 +213,7 @@ pub fn parse_config(text: &str) -> Result<SiteConfig, SourceError> {
             _ => {
                 return Err(node_error(
                     node,
-                    "is not a known section; expected `site`, `collection`, `taxonomy`, `highlight`, `mermaid`, `search` or `bibliography`",
+                    "is not a known section; expected `site`, `collection`, `taxonomy`, `highlight`, `mermaid`, `search`, `bibliography` or `shortcodes`",
                 ));
             }
         }
@@ -776,6 +790,29 @@ collection "notes" {
             message("bibliography { files \"a.bib\"; }\nbibliography { files \"b.bib\"; }")
                 .contains("more than once")
         );
+    }
+
+    #[test]
+    fn parses_shortcodes() {
+        let config =
+            parse_config("site { title \"a\"; }\nshortcodes \"templates/shortcodes\"").unwrap();
+        assert_eq!(
+            config.shortcodes,
+            Some(PathBuf::from("templates/shortcodes"))
+        );
+        assert_eq!(
+            parse_config("site { title \"a\"; }").unwrap().shortcodes,
+            None
+        );
+
+        let message = |shortcodes: &str| {
+            parse_config(&format!("site {{ title \"a\"; }}\n{shortcodes}"))
+                .unwrap_err()
+                .message
+        };
+        assert!(message("shortcodes \"../outside\"").contains("without `..`"));
+        assert!(message("shortcodes \"a\"\nshortcodes \"b\"").contains("more than once"));
+        assert!(message("shortcodes { folder \"a\"; }").contains("takes one folder"));
     }
 
     #[test]

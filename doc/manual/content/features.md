@@ -22,6 +22,7 @@ weight 1
 | Excerpts | `<!-- more -->`, or the first paragraph by default; `page.summary` and feed entries. [Excerpts](content/markdown.md#excerpts) |
 | Syntax highlighting | giallo with CSS classes, 220+ grammars, 60+ built-in themes or a VS Code theme; Zola's fence options. |
 | Pluggable code blocks | A registry of renderers by fence language; Mermaid is built in. |
+| Shortcodes | Markdown or HTML templates called from pages with KDL arguments and an optional body. [Shortcodes](content/shortcodes.md) |
 | Source links | Link to `.md` files and assets; sagys rewrites them to URLs. [Links](content/links.md) |
 | Assets | Files next to pages are published next to them; `static/` for site-wide files. [Assets](content/assets.md) |
 | Sass | `.scss` compiled to compressed CSS with partials and imports. |
@@ -71,7 +72,6 @@ with its own, because they cannot see sagys's content and templates. See
 
 ## Not supported yet
 
-- Shortcodes. Use raw HTML in Markdown, or macros in layouts.
 - Image processing: resizing, format conversion, responsive `srcset`.
 - Asset fingerprinting and bundling.
 - Math rendering.

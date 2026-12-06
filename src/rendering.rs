@@ -16,13 +16,15 @@ use {
             rss,
         },
         index::{PageId, SiteIndex},
+        kdl_fields::line_and_column,
         links::{LinkTargets, normalize},
         markdown::{
             CodeBlockRenderers, Highlighter, MermaidRenderer, RenderedMarkdown, TocEntry,
-            render_markdown,
+            render_markdown, render_markdown_fragment,
         },
         routing::{ContentRoute, escape_url_syntax, route_output, route_url},
         search::{SearchDocument, plain_text, search_index},
+        shortcodes::{Shortcodes, expand},
         sitemap::{SitemapEntry, sitemap},
         taxonomies::{Taxonomy, build_taxonomies},
     },
@@ -304,24 +306,12 @@ impl Site {
                 contents: highlighter.stylesheet(),
             });
         }
+        // The search index holds expanded Markdown, so it is written after rendering; its output
+        // is reserved now, like the feeds'.
         if let Some(search) = &config.search {
-            let documents: Vec<_> = pages
-                .iter()
-                .filter(|page| {
-                    !search
-                        .exclude
-                        .iter()
-                        .any(|excluded| page.source.starts_with(excluded))
-                })
-                .map(|page| SearchDocument {
-                    url: page_url(page),
-                    title: page.metadata.title.clone(),
-                    body: plain_text(&page.markdown),
-                })
-                .collect();
             generated_files.push(GeneratedFile {
                 output: search.output.clone(),
-                contents: search_index(&documents, &search.output),
+                contents: String::new(),
             });
         }
         let mut code_blocks = CodeBlockRenderers::default();
@@ -418,26 +408,83 @@ impl Site {
                 .collect(),
             base_path: base_path.clone(),
         });
+        let shortcodes = match &config.shortcodes {
+            Some(folder) => {
+                let folder = project_root.join(folder);
+                Some(
+                    Shortcodes::load(&folder, site_value(&config), Arc::clone(&link_targets))
+                        .map_err(|message| {
+                            ContentErrors(vec![ContentError::Page {
+                                path: folder,
+                                message,
+                            }])
+                        })?,
+                )
+            }
+            None => None,
+        };
         // Render all Markdown now, so every broken link on every page is reported in one go.
         let mut rendered_markdown = Vec::with_capacity(pages.len());
+        // Each page's expanded Markdown, with shortcode HTML in place, for the search index.
+        let mut expanded_markdown = Vec::with_capacity(pages.len());
         for page in pages {
             let page_directory = page.source.parent().unwrap_or(Path::new(""));
-            match render_markdown(
+            let path = content_root.join(&page.source);
+            let render = |markdown: &str, shortcode_html: &[String]| {
+                render_markdown(
+                    markdown,
+                    page_directory,
+                    &link_targets,
+                    &code_blocks,
+                    bibliography.as_ref(),
+                    shortcode_html,
+                )
+            };
+            let render_body = |markdown: &str, shortcode_html: &[String]| {
+                render_markdown_fragment(
+                    markdown,
+                    page_directory,
+                    &link_targets,
+                    &code_blocks,
+                    bibliography.as_ref(),
+                    shortcode_html,
+                )
+                .map(|rendered| rendered.html)
+            };
+            let frontmatter = frontmatter_value(page, &page_url(page), &taxonomy_names);
+            let expansion = match expand(
                 &page.markdown,
-                page_directory,
-                &link_targets,
-                &code_blocks,
-                bibliography.as_ref(),
+                shortcodes.as_ref(),
+                &frontmatter,
+                &render_body,
             ) {
+                Ok(expansion) => expansion,
+                Err(problems) => {
+                    errors.extend(problems.into_iter().map(|problem| {
+                        let (line, column) = line_and_column(&page.markdown, problem.offset);
+                        ContentError::Source {
+                            path: path.clone(),
+                            line: line + page.markdown_line,
+                            column,
+                            message: problem.message,
+                        }
+                    }));
+                    rendered_markdown.push(RenderedMarkdown::default());
+                    expanded_markdown.push(String::new());
+                    continue;
+                }
+            };
+            match render(&expansion.markdown, &expansion.html) {
                 Ok(rendered) => rendered_markdown.push(rendered),
                 Err(problems) => {
                     errors.extend(problems.into_iter().map(|message| ContentError::Page {
-                        path: content_root.join(&page.source),
+                        path: path.clone(),
                         message,
                     }));
                     rendered_markdown.push(RenderedMarkdown::default());
                 }
             }
+            expanded_markdown.push(expansion.markdown_with_html());
         }
         let summaries: Vec<_> = pages
             .iter()
@@ -474,6 +521,28 @@ impl Site {
                 }
             })
             .collect();
+        if let Some(search) = &config.search {
+            let documents: Vec<_> = pages
+                .iter()
+                .zip(&expanded_markdown)
+                .filter(|(page, _)| {
+                    !search
+                        .exclude
+                        .iter()
+                        .any(|excluded| page.source.starts_with(excluded))
+                })
+                .map(|(page, markdown)| SearchDocument {
+                    url: page_url(page),
+                    title: page.metadata.title.clone(),
+                    body: plain_text(markdown),
+                })
+                .collect();
+            let reserved = generated_files
+                .iter_mut()
+                .find(|generated| generated.output == search.output)
+                .expect("the search index output is reserved before rendering");
+            reserved.contents = search_index(&documents, &search.output);
+        }
         for feed in collection_feeds(&config, &index, &collections, &page_url, &rendered_markdown) {
             let reserved = generated_files
                 .iter_mut()
@@ -1019,28 +1088,17 @@ fn template_environment(
 
     let asset_lookups = Arc::clone(&lookups);
     templates.add_function("asset", move |state: &State, path: &str| {
-        let template_name = state.name();
-        resolve_reference(template_name, path)
-            .filter(|output| asset_lookups.targets.assets.contains(output))
-            .map(|output| {
-                let output = escape_url_syntax(&output);
-                format!("{}/{output}", asset_lookups.targets.base_path)
-            })
-            .ok_or_else(|| missing("asset", path, template_name, "is not a published file"))
+        asset_url(&asset_lookups.targets, state.name(), path)
     });
 
     let url_lookups = Arc::clone(&lookups);
     templates.add_function("url", move |state: &State, reference: &str| {
-        // Keep a fragment or query, as in `url("/blog/index.md#latest")`.
-        let suffix_start = reference.find(['#', '?']).unwrap_or(reference.len());
-        let (path, suffix) = reference.split_at(suffix_start);
-        let source = find_page(&url_lookups, state.name(), path)?;
-        Ok::<_, minijinja::Error>(format!("{}{suffix}", url_lookups.targets.pages[&source]))
+        page_url_of(&url_lookups.targets, state.name(), reference)
     });
 
     let page_lookups = Arc::clone(&lookups);
     templates.add_function("page_by_path", move |state: &State, path: &str| {
-        let source = find_page(&page_lookups, state.name(), path)?;
+        let source = find_page(&page_lookups.targets, state.name(), path)?;
         Ok::<_, minijinja::Error>(page_lookups.summaries_by_source[&source].clone())
     });
 
@@ -1057,7 +1115,7 @@ fn template_environment(
                 }
             },
         };
-        let source = find_page(&children_lookups, state.name(), &path)?;
+        let source = find_page(&children_lookups.targets, state.name(), &path)?;
         Ok(children_lookups.children_by_source[&source].clone())
     });
 
@@ -1104,8 +1162,34 @@ fn template_environment(
 }
 
 /// The `/`-separated source path of a published page referenced from a template.
+/// The URL of a published file, for `asset()`: `path` is relative to `from`, a content-relative
+/// template or page path, or to the content root with a leading `/`.
+pub(crate) fn asset_url(
+    targets: &LinkTargets,
+    from: &str,
+    path: &str,
+) -> Result<String, minijinja::Error> {
+    resolve_reference(from, path)
+        .filter(|output| targets.assets.contains(output))
+        .map(|output| format!("{}/{}", targets.base_path, escape_url_syntax(&output)))
+        .ok_or_else(|| missing("asset", path, from, "is not a published file"))
+}
+
+/// The URL of a page, for `url()`, keeping a fragment or query, as in
+/// `url("/blog/index.md#latest")`.
+pub(crate) fn page_url_of(
+    targets: &LinkTargets,
+    from: &str,
+    reference: &str,
+) -> Result<String, minijinja::Error> {
+    let suffix_start = reference.find(['#', '?']).unwrap_or(reference.len());
+    let (path, suffix) = reference.split_at(suffix_start);
+    let source = find_page(targets, from, path)?;
+    Ok(format!("{}{suffix}", targets.pages[&source]))
+}
+
 fn find_page(
-    lookups: &TemplateLookups,
+    targets: &LinkTargets,
     template_name: &str,
     path: &str,
 ) -> Result<String, minijinja::Error> {
@@ -1116,12 +1200,11 @@ fn find_page(
         true => format!("{resolved}/index.md"),
         false => resolved.clone(),
     });
-    if let Some(source) = source.filter(|source| lookups.targets.pages.contains_key(source)) {
+    if let Some(source) = source.filter(|source| targets.pages.contains_key(source)) {
         return Ok(source);
     }
     let is_file = resolved.is_some_and(|resolved| {
-        lookups.targets.assets.contains(&resolved)
-            || !(resolved.ends_with(".md") || path.ends_with('/'))
+        targets.assets.contains(&resolved) || !(resolved.ends_with(".md") || path.ends_with('/'))
     });
     let problem = if is_file {
         "is not a page; use `asset()` for files"
@@ -1151,7 +1234,7 @@ fn missing(kind: &str, path: &str, template_name: &str, problem: &str) -> miniji
 
 /// Like MiniJinja's default, but `none` prints nothing and HTML escaping leaves `/` alone, so
 /// optional metadata and URLs print naturally.
-fn format_value(
+pub(crate) fn format_value(
     output: &mut Output,
     state: &mut State,
     value: &Value,
@@ -1189,7 +1272,7 @@ fn template_error(error: &minijinja::Error) -> ContentError {
 
 /// A template error's message with its chain of causes, and separately the source snippet of
 /// the innermost template, which can show values that differ from page to page.
-fn describe_template_error(error: &minijinja::Error) -> (String, String) {
+pub(crate) fn describe_template_error(error: &minijinja::Error) -> (String, String) {
     let mut message = error.to_string();
     let mut innermost = error;
     let mut cause = std::error::Error::source(error);
@@ -1313,19 +1396,9 @@ fn page_value(
     taxonomy_names: &[String],
     rendered: &RenderedMarkdown,
 ) -> Value {
-    let metadata = &page.metadata;
-    let timestamp = |timestamp: Option<time::OffsetDateTime>| {
-        timestamp.map(|timestamp| timestamp.format(&Rfc3339).expect("valid timestamps format"))
-    };
-    let fields = vec![
-        ("title", Value::from(metadata.title.clone())),
-        ("description", Value::from(metadata.description.clone())),
-        ("date", Value::from(timestamp(metadata.date))),
-        ("updated", Value::from(timestamp(page.updated()))),
-        ("weight", Value::from(metadata.weight)),
-        ("tags", Value::from(metadata.tags.clone())),
-        ("draft", Value::from(metadata.draft)),
-        ("extra", Value::from_pairs(metadata.extra.clone())),
+    let mut fields = frontmatter_fields(page, url);
+    // Before `url` and `source`, which end the list.
+    let rendered_fields = [
         ("summary", summary_value(rendered.summary.as_deref(), url)),
         ("word_count", Value::from(rendered.word_count)),
         (
@@ -1334,13 +1407,40 @@ fn page_value(
         ),
         ("toc", toc_value(&rendered.toc, url)),
         ("references", references_value(&rendered.references)),
+    ];
+    let at = fields.len() - 2;
+    fields.splice(at..at, rendered_fields);
+    with_taxonomy_fields(fields, taxonomy_names, |name| {
+        page.metadata.terms.get(name).cloned().unwrap_or_default()
+    })
+}
+
+/// A page's frontmatter as `page` in shortcode templates, which run before its Markdown is
+/// rendered: the fields of [`page_value`] that do not need the rendered page.
+fn frontmatter_value(page: &ContentPage, url: &str, taxonomy_names: &[String]) -> Value {
+    with_taxonomy_fields(frontmatter_fields(page, url), taxonomy_names, |name| {
+        page.metadata.terms.get(name).cloned().unwrap_or_default()
+    })
+}
+
+fn frontmatter_fields(page: &ContentPage, url: &str) -> Vec<(&'static str, Value)> {
+    let metadata = &page.metadata;
+    let timestamp = |timestamp: Option<time::OffsetDateTime>| {
+        timestamp.map(|timestamp| timestamp.format(&Rfc3339).expect("valid timestamps format"))
+    };
+    vec![
+        ("title", Value::from(metadata.title.clone())),
+        ("description", Value::from(metadata.description.clone())),
+        ("date", Value::from(timestamp(metadata.date))),
+        ("updated", Value::from(timestamp(page.updated()))),
+        ("weight", Value::from(metadata.weight)),
+        ("tags", Value::from(metadata.tags.clone())),
+        ("draft", Value::from(metadata.draft)),
+        ("extra", Value::from_pairs(metadata.extra.clone())),
         ("url", Value::from(url)),
         // `/`-separated on every platform, like the template names templates compare it with.
         ("source", Value::from(slash_separated(&page.source))),
-    ];
-    with_taxonomy_fields(fields, taxonomy_names, |name| {
-        metadata.terms.get(name).cloned().unwrap_or_default()
-    })
+    ]
 }
 
 fn with_taxonomy_fields(

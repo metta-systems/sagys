@@ -31,7 +31,7 @@ content tree is the site, and templates live in it.
 | `[taxonomies] tags = […]` in frontmatter | `tags "…" "…"` at the top level of the frontmatter |
 | `templates/tags/list.html`, `single.html` | `content/tags/_list.html`, `_term.html` |
 | `templates/404.html` | `content/404.shtml`, or any other `.shtml` template page |
-| Shortcodes | raw HTML, or macros in layouts |
+| `{{ name(arg="x") }}` shortcodes in `templates/shortcodes/` | `{{ name "x" key="y" }}` with KDL arguments, templates in the folder `shortcodes` names in `site.kdl`; see [shortcodes](content/shortcodes.md) |
 | `sass/` directory | `.scss` files anywhere in `content/` or `static/` |
 | `zola serve` | `sagys dev`, with `--drafts` to include drafts |
 | `zola check` | always on: every build checks internal links and anchors |
@@ -86,6 +86,6 @@ See [templates](templates/index.md) for everything sagys provides, and the
 
 ## What Zola has that sagys does not
 
-Image processing, shortcodes, multilingual sites, `load_data`,
+Image processing, multilingual sites, `load_data`,
 and external link checking. The
 [list of unsupported functionality](features.md) is kept current.

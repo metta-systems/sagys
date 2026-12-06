@@ -13,8 +13,8 @@ Pages are written in [CommonMark](https://commonmark.org), rendered by
 - task lists (`- [x] done`),
 - heading attributes (`## Install {#install .wide}`).
 
-Raw HTML passes through unchanged. Markdown is not run through the template engine, so `{{ … }}`
-in a page is plain text.
+Raw HTML passes through unchanged. Markdown is not run through the template engine: `{{ … }}` and
+`{% … %}` in a page are [shortcode](shortcodes.md) calls, and nothing else.
 
 ## Heading anchors
 
@@ -186,5 +186,5 @@ The page's cited entries are `page.references`, for the layout to list; see
 
 ## Not supported
 
-Shortcodes and math are not available yet. Anything Markdown
-cannot express can be raw HTML in the page or live in a layout.
+Math is not available yet. Anything Markdown cannot express can be raw HTML in the page, a
+[shortcode](shortcodes.md), or live in a layout.

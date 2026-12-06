@@ -26,6 +26,7 @@ fn loaded_markdown_renders_without_frontmatter() {
         &LinkTargets::default(),
         &CodeBlockRenderers::default(),
         None,
+        &[],
     )
     .unwrap();
     assert_eq!(rendered.html, "<h1 id=\"heading\">Heading</h1>\n");
