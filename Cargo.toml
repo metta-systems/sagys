@@ -40,9 +40,7 @@ pkg-fmt = "tgz"
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-fmt = "zip"
 
-# Release binaries: smaller and faster than `release`, which stays quick to build locally.
-[profile.dist]
-inherits = "release"
+[profile.release]
 lto = true
 codegen-units = 1
 strip = true
