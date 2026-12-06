@@ -44,7 +44,7 @@ pub fn check_output_location(output_dir: &Path, protected: &[&Path]) -> Result<(
 
 /// The directory a build is staged in before it replaces the output.
 ///
-/// It lives in the cache directory (below `target/` by default), which `maudit dev` does not
+/// It lives in the cache directory (below `target/` by default), which `sagys dev` does not
 /// watch; a staging directory next to the output would make the watcher rebuild endlessly.
 pub fn staging_dir(cache_dir: &Path) -> PathBuf {
     cache_dir.join("staging")

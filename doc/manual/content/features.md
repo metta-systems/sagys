@@ -1,6 +1,6 @@
 +++
 title "Supported functionality"
-description "What sagys does, what it inherits from MiniJinja and Maudit, and what it does not do yet."
+description "What sagys does, what it inherits from MiniJinja, and what it does not do yet."
 weight 1
 +++
 
@@ -62,13 +62,6 @@ The template language is [MiniJinja](https://docs.rs/minijinja), used as it is: 
 [functions](https://docs.rs/minijinja/latest/minijinja/functions/index.html) such as `range`
 and `dict`. Refer to its documentation for the language itself; [templates](templates/index.md)
 covers what sagys adds and changes.
-
-## Inherited from Maudit
-
-The build engine is [Maudit](https://maudit.org), which renders the pages into files. sagys keeps
-Maudit's incremental builds, image pipeline, prefetching, static-file copying and sitemap turned off and replaces them
-with its own, because they cannot see sagys's content and templates. See
-[building](building.md).
 
 ## Not supported yet
 

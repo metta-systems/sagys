@@ -214,7 +214,7 @@ fn folded(path: &str) -> String {
 
 /// Copy assets by reading and writing their bytes.
 ///
-/// Not `fs::copy`: on macOS it clones the file, and under `maudit dev` the watcher then sees a
+/// Not `fs::copy`: on macOS it clones the file, and under `sagys dev` the watcher then sees a
 /// change to the source of any asset edited since the server started, which reruns the build,
 /// which copies again, in an endless loop.
 /// Compile every Sass stylesheet among `assets` to compressed CSS, reporting every failure.

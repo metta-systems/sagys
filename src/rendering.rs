@@ -22,13 +22,12 @@ use {
             CodeBlockRenderers, Highlighter, MermaidRenderer, RenderedMarkdown, TocEntry,
             render_markdown, render_markdown_fragment,
         },
-        routing::{ContentRoute, escape_url_syntax, route_output, route_url},
+        routing::{escape_url_syntax, route_output, route_url},
         search::{SearchDocument, plain_text, search_index},
         shortcodes::{Shortcodes, expand},
         sitemap::{SitemapEntry, sitemap},
         taxonomies::{Taxonomy, build_taxonomies},
     },
-    maudit::route::PageContext,
     minijinja::{
         AutoEscape, Environment, ErrorKind, Output, State, UndefinedBehavior, Value, context,
         escape_formatter, path_loader,
@@ -36,8 +35,12 @@ use {
     std::{
         collections::{BTreeMap, HashMap, HashSet},
         fmt::Write,
+        fs,
         path::{Path, PathBuf},
-        sync::{Arc, Mutex, PoisonError},
+        sync::{
+            Arc, Mutex, PoisonError,
+            atomic::{AtomicUsize, Ordering},
+        },
     },
     time::format_description::well_known::Rfc3339,
 };
@@ -95,8 +98,8 @@ pub struct Site {
     render_errors: RenderErrors,
 }
 
-/// Errors raised while Maudit renders pages. Failing pages render as empty, so Maudit renders every
-/// page and the build reports all errors afterwards.
+/// Errors raised while pages render. Failing pages render as empty, so every page is rendered and
+/// the build reports all errors afterwards.
 #[derive(Debug, Clone, Default)]
 pub struct RenderErrors(Arc<Mutex<Vec<(String, RenderFailure)>>>);
 
@@ -748,36 +751,66 @@ impl Site {
         files
     }
 
-    /// Where the route built by [`Site::into_route`] collects its render errors; check it after
-    /// Maudit has rendered.
+    /// Where [`Site::write_pages`] collects its render errors; check it after writing.
     pub fn render_errors(&self) -> RenderErrors {
         self.render_errors.clone()
     }
 
-    pub fn into_route(self) -> ContentRoute {
+    /// Render every page and write it below `output_dir`, on as many threads as there are cores,
+    /// returning how many were written. A page that fails to render is written empty and its
+    /// error goes to [`Site::render_errors`], so one build reports every broken page.
+    pub fn write_pages(&self, output_dir: &Path) -> Result<usize, ContentError> {
         let plan = self.plan();
-        let route_paths = self
-            .targets
-            .iter()
-            .map(|&target| plan.route_path(target))
-            .collect();
-        ContentRoute::new(route_paths, move |target_index, _ctx: &mut PageContext| {
-            let rendered = match self.targets[target_index] {
-                RenderTarget::Page(page_id) => self.render_page(page_id, 1),
-                RenderTarget::LaterPage { pagination, number } => {
-                    self.render_page(self.paginations[pagination].hub, number)
-                }
-                RenderTarget::TaxonomyList { taxonomy } => self.render_taxonomy(taxonomy, None),
-                RenderTarget::TaxonomyTerm { taxonomy, term } => {
-                    self.render_taxonomy(taxonomy, Some(term))
-                }
-            };
-            Ok(rendered.unwrap_or_else(|error| {
-                let source = self.target_source(self.targets[target_index]);
-                self.render_errors.push(source, error);
-                String::new()
-            }))
-        })
+        let next = AtomicUsize::new(0);
+        let write_error = Mutex::new(None);
+        let workers = std::thread::available_parallelism().map_or(1, usize::from);
+        std::thread::scope(|scope| {
+            for _ in 0..workers.min(self.targets.len()) {
+                scope.spawn(|| {
+                    loop {
+                        let target_index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&target) = self.targets.get(target_index) else {
+                            break;
+                        };
+                        let html = self.render_target(target).unwrap_or_else(|error| {
+                            self.render_errors.push(self.target_source(target), error);
+                            String::new()
+                        });
+                        let path =
+                            output_dir.join(route_output(plan.route_path(target).as_deref()));
+                        let written =
+                            fs::create_dir_all(path.parent().expect("outputs have a parent"))
+                                .and_then(|()| fs::write(&path, html));
+                        if let Err(source) = written {
+                            let mut first =
+                                write_error.lock().unwrap_or_else(PoisonError::into_inner);
+                            first.get_or_insert(ContentError::Copy { path, source });
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        match write_error
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            Some(error) => Err(error),
+            None => Ok(self.targets.len()),
+        }
+    }
+
+    fn render_target(&self, target: RenderTarget) -> Result<String, RenderFailure> {
+        match target {
+            RenderTarget::Page(page_id) => self.render_page(page_id, 1),
+            RenderTarget::LaterPage { pagination, number } => {
+                self.render_page(self.paginations[pagination].hub, number)
+            }
+            RenderTarget::TaxonomyList { taxonomy } => self.render_taxonomy(taxonomy, None),
+            RenderTarget::TaxonomyTerm { taxonomy, term } => {
+                self.render_taxonomy(taxonomy, Some(term))
+            }
+        }
     }
 
     /// What a render error is reported against: the page's Markdown file, or a taxonomy page's

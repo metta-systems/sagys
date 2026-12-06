@@ -1,66 +1,12 @@
-//! One generic Maudit route that serves every content page at any depth.
+//! Where pages are published: output files and URLs for route paths.
 
 use {
     crate::assets::is_public,
-    maudit::route::prelude::*,
-    std::{error::Error, path::Path},
+    std::path::Path,
     time::{Date, Month},
 };
 
-/// Renders the page at an index into HTML.
-pub type PageRenderer =
-    Box<dyn Fn(usize, &mut PageContext) -> Result<String, Box<dyn Error>> + Send + Sync>;
-
-#[derive(Params, Clone)]
-pub struct ContentParams {
-    /// May contain slashes; `None` makes Maudit emit `/`.
-    pub path: Option<String>,
-}
-
-/// Serves every page, so adding a page never requires adding a route.
-#[route("/[path]")]
-pub struct ContentRoute {
-    /// Site-relative paths without surrounding slashes, `None` for the site root.
-    route_paths: Vec<Option<String>>,
-    render_page: PageRenderer,
-}
-
-impl ContentRoute {
-    pub fn new(
-        route_paths: Vec<Option<String>>,
-        render_page: impl Fn(usize, &mut PageContext) -> Result<String, Box<dyn Error>>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        Self {
-            route_paths,
-            render_page: Box::new(render_page),
-        }
-    }
-}
-
-impl Route<ContentParams, usize> for ContentRoute {
-    fn pages(&self, _ctx: &mut DynamicRouteContext) -> Pages<ContentParams, usize> {
-        self.route_paths
-            .iter()
-            .enumerate()
-            .map(|(page_index, route_path)| {
-                let params = ContentParams {
-                    path: route_path.clone(),
-                };
-                Page::new(params, page_index)
-            })
-            .collect()
-    }
-
-    fn render(&self, ctx: &mut PageContext) -> impl Into<RenderResult> {
-        let page_index = *ctx.props_ref::<usize>();
-        (self.render_page)(page_index, ctx)
-    }
-}
-
-/// The output file Maudit writes for a route path, relative to the output directory.
+/// The output file of a route path, relative to the output directory.
 pub fn route_output(route_path: Option<&str>) -> String {
     match route_path {
         Some(path) => format!("{path}/index.html"),

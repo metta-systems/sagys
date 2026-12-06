@@ -85,10 +85,6 @@ fn relative_images_work_from_every_page() {
         r#"<p><img src="/products/metta/logo.svg" alt="Logo" title="The logo" /></p>"#.to_owned()
             + "\n"
     );
-    assert!(
-        !site.has_output("_maudit"),
-        "Maudit's image pipeline is not used"
-    );
 }
 
 #[test]

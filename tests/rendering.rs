@@ -1,4 +1,4 @@
-//! Pages rendered through directory-local layouts by a real Maudit build.
+//! Pages rendered through directory-local layouts by a real build.
 
 mod common;
 

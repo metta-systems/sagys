@@ -1,14 +1,8 @@
-//! Asset publishing, the `asset()` helper and the Maudit asset hooks.
+//! Asset publishing and the `asset()` helper.
 
 mod common;
 
-use {
-    common::{Site, page},
-    maudit::{BuildOutput, coronate, routes},
-    sagys::{default_build_options, routing::ContentRoute},
-    std::fs,
-    tempfile::TempDir,
-};
+use common::{Site, page};
 
 fn products_site() -> Site {
     let product_layout = r#"{% extends "_base.html" %}{% block head %}<link href="{{ asset("style.css") }}">{% endblock %}"#;
@@ -194,33 +188,6 @@ fn colliding_outputs_fail_before_building() {
         );
     }
     assert!(!site.has_output(""));
-}
-
-/// Why templates link styles themselves: Maudit's `include_style` in a full build shares one asset
-/// set across pages, so a style included by one page is injected into every later page.
-#[test]
-fn maudit_include_style_leaks_into_later_pages() {
-    let site = TempDir::new().unwrap();
-    let style = site.path().join("product.css");
-    fs::write(&style, "body { color: red }").unwrap();
-
-    let html = "<html><head></head><body></body></html>";
-    let route = ContentRoute::new(
-        vec![Some("product".to_owned()), Some("unrelated".to_owned())],
-        move |page_index, ctx| {
-            if page_index == 0 {
-                ctx.assets.include_style(&style)?;
-            }
-            Ok(html.to_owned())
-        },
-    );
-    let mut options = default_build_options();
-    options.output_dir = site.path().join("dist");
-    options.cache_dir = site.path().join("cache");
-    let _: BuildOutput = coronate(routes![route], maudit::content_sources![], options).unwrap();
-
-    let unrelated = fs::read_to_string(site.path().join("dist/unrelated/index.html")).unwrap();
-    assert!(unrelated.contains("stylesheet"), "{unrelated}");
 }
 
 #[test]

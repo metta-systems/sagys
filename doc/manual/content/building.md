@@ -14,7 +14,7 @@ Run `sagys` (or `sagys build`) in the project directory. It reads `site.kdl`, `c
 flowchart LR
     A[site.kdl] --> B[Load pages<br/>and assets]
     B --> C[Check URLs,<br/>layouts, links]
-    C --> D[Render with<br/>Maudit]
+    C --> D[Render pages<br/>in parallel]
     D --> E[Copy assets, write<br/>feeds and redirects]
     E --> F[Check every link<br/>in the HTML]
     F --> G[Replace dist/]
@@ -23,8 +23,9 @@ flowchart LR
 1. **Load.** Configuration, frontmatter, Markdown, layouts and Sass are read and checked. Every
    page's Markdown is rendered and its links resolved. All problems found here are reported
    together, before anything is written.
-2. **Render.** [Maudit](https://maudit.org) renders every page into a staging directory below
-   `target/`. A template error on one page does not stop the others: all of them are reported.
+2. **Render.** Every page is rendered through its layout, on all CPU cores, into a staging
+   directory below `target/`. A template error on one page does not stop the others: all of them
+   are reported.
 3. **Finish.** Assets are copied, compiled CSS, feeds, the sitemap, the search index and redirect
    pages are written, and every link and anchor in the generated HTML is
    [checked](content/links.md).
@@ -43,7 +44,7 @@ Problems found while rendering or checking also say where the failed build can b
 
 ```text
 ./content/products/metta/index.md: undefined value (in products/metta/_landing.html:4)
-The failed build is in ./target/maudit/sagys/staging; dist is unchanged.
+The failed build is in target/sagys/staging; dist is unchanged.
 ```
 
 A mistake in a layout that many pages share is reported once, with the pages it affects, and an

@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use {
-    sagys::{build_site, default_build_options},
+    sagys::{BuildOptions, build_site},
     std::{collections::BTreeMap, fs, path::Path},
     tempfile::TempDir,
     walkdir::WalkDir,
@@ -85,13 +85,27 @@ impl Site {
         self.build_into(&self.root.path().join("dist"))
     }
 
+    /// Build into `dist/`, returning what was published.
+    #[allow(dead_code, reason = "used by some test crates only")]
+    pub fn build_summary(&self) -> Result<sagys::BuildSummary, String> {
+        let options = BuildOptions {
+            output_dir: self.root.path().join("dist"),
+            static_dir: self.root.path().join("static"),
+            cache_dir: self.root.path().join("cache"),
+        };
+        build_site(self.root.path(), &options).map_err(|error| error.to_string())
+    }
+
     /// Build with a chosen output directory.
     pub fn build_into(&self, output_dir: &Path) -> Result<(), String> {
-        let mut options = default_build_options();
-        options.output_dir = output_dir.to_owned();
-        options.static_dir = self.root.path().join("static");
-        options.cache_dir = self.root.path().join("cache");
-        build_site(self.root.path(), options).map_err(|error| error.to_string())
+        let options = BuildOptions {
+            output_dir: output_dir.to_owned(),
+            static_dir: self.root.path().join("static"),
+            cache_dir: self.root.path().join("cache"),
+        };
+        build_site(self.root.path(), &options)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     pub fn output(&self, path: &str) -> String {

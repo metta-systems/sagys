@@ -6,7 +6,7 @@
 //! so built files stay exactly as a production build would write them.
 
 use {
-    crate::{build_site_with_drafts, config, default_build_options},
+    crate::{BuildOptions, build_site_with_drafts, config},
     chrono::Local,
     notify::{EventKind, RecursiveMode, Watcher},
     percent_encoding::percent_decode_str,
@@ -16,7 +16,7 @@ use {
         path::{Component, Path, PathBuf},
         sync::{Arc, Mutex, PoisonError, mpsc},
         thread,
-        time::{Duration, Instant},
+        time::Duration,
     },
     tiny_http::{Header, Request, Response, Server},
 };
@@ -148,12 +148,12 @@ struct Builder {
 
 impl Builder {
     fn build(&self) {
-        let started = Instant::now();
-        let mut options = default_build_options();
-        options.output_dir = self.output_dir.clone();
-        options.cache_dir = self.cache_dir.clone();
-        options.static_dir = self.project_root.join("static");
-        let result = build_site_with_drafts(&self.project_root, options, self.include_drafts);
+        let options = BuildOptions {
+            output_dir: self.output_dir.clone(),
+            static_dir: self.project_root.join("static"),
+            cache_dir: self.cache_dir.clone(),
+        };
+        let result = build_site_with_drafts(&self.project_root, &options, self.include_drafts);
 
         let mut status = lock(&self.status);
         // A broken `site.kdl` keeps the last good base path; the build reports the error.
@@ -161,10 +161,10 @@ impl Builder {
             status.base_path = config.base_path();
         }
         match result {
-            Ok(()) => {
+            Ok(summary) => {
                 status.generation += 1;
                 status.error = None;
-                println!("Built in {} ms", started.elapsed().as_millis());
+                println!("{summary}");
             }
             Err(error) => {
                 let message = error.to_string();

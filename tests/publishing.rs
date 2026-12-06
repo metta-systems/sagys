@@ -97,3 +97,35 @@ fn refuses_output_directories_that_would_destroy_sources() {
     assert!(root.join("content/index.md").exists());
     assert!(root.join("site.kdl").exists());
 }
+
+/// The summary counts what was published: pages (including later pages of a collection and
+/// template pages), alias redirects, and every other file.
+#[test]
+fn a_build_reports_what_it_published() {
+    let site = Site::new(&[
+        (
+            "site.kdl",
+            "site { title \"Site\"; base-url \"https://example.com/\"; }\ncollection \"blog\" { path \"blog\"; page-size 1; rss \"rss.xml\"; }",
+        ),
+        ("_layout.html", "{{ page.title }}"),
+        ("index.md", &page("Home", "aliases \"/start/\"", "")),
+        ("blog/index.md", &page("Blog", "", "")),
+        ("blog/2024-01-01-one.md", &page("One", "", "")),
+        ("blog/2024-01-02-two.md", &page("Two", "", "")),
+        ("404.shtml", "Not found"),
+        ("logo.svg", "<svg/>"),
+        ("static/robots.txt", "User-agent: *"),
+    ]);
+    let summary = site.build_summary().unwrap();
+    // Home, the blog's two pages, its two posts, and 404.html.
+    assert_eq!(summary.pages, 6);
+    assert_eq!(summary.redirects, 1);
+    // logo.svg, robots.txt, rss.xml and sitemap.xml.
+    assert_eq!(summary.files, 4);
+    assert!(
+        summary
+            .to_string()
+            .starts_with("Built 6 pages, 1 redirect and 4 files in "),
+        "{summary}"
+    );
+}

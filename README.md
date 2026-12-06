@@ -5,7 +5,7 @@
 A static site generator where **the file system is the site**. A Markdown file becomes a page at
 the URL its path suggests, the nearest `_layout.html` decides how it looks, and the files next to
 it are published next to it. No section types, no themes, no content registries. It is written in
-Rust on [Maudit](https://maudit.org), with [MiniJinja](https://docs.rs/minijinja) templates.
+Rust, with [MiniJinja](https://docs.rs/minijinja) templates.
 
 - **Strict by default**: undefined template variables, broken internal links and missing anchors
   fail the build, and every error of every page is reported at once.

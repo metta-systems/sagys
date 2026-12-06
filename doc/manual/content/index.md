@@ -3,7 +3,7 @@ title "Overview"
 description "What sagys is and how it thinks about a website."
 +++
 
-sagys is a static site generator built in Rust on top of [Maudit](https://maudit.org). Its
+sagys is a static site generator written in Rust. Its
 central idea is that **the file system is the site**: a Markdown file becomes a page at the URL
 its path suggests, a template next to it decides how it looks, and an image next to it is
 published next to it. There are no section types, no theme packages and no content registries to
