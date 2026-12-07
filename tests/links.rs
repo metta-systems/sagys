@@ -197,10 +197,11 @@ fn links_to_drafts_warn_when_drafts_are_published() {
     let summary = site.build_summary(true).unwrap();
     assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
     assert!(
-        summary.warnings[0].ends_with(
-            "content/index.md: link `soon.md` points to the draft `soon.md`; a build without \
-             drafts will fail"
-        ),
+        summary.warnings[0].ends_with(&format!(
+            "content{}index.md: link `soon.md` points to the draft `soon.md`; a build without \
+             drafts will fail",
+            std::path::MAIN_SEPARATOR
+        )),
         "{}",
         summary.warnings[0]
     );
