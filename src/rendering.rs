@@ -19,8 +19,8 @@ use {
         kdl_fields::line_and_column,
         links::{LinkTargets, normalize},
         markdown::{
-            CodeBlockRenderers, Highlighter, MermaidRenderer, RenderedMarkdown, TocEntry,
-            PageContext, render_markdown, render_markdown_fragment,
+            CodeBlockRenderers, Highlighter, MermaidRenderer, PageContext, RenderedMarkdown,
+            TocEntry, render_markdown, render_markdown_fragment,
         },
         routing::{escape_url_syntax, route_output, route_url},
         search::{SearchDocument, plain_text, search_index},

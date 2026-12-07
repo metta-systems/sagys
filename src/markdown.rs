@@ -10,8 +10,8 @@ use {
             whole_placeholder,
         },
     },
-    math_core::{LatexToMathML, MathCoreConfig, MathDisplay},
     giallo::{HighlightOptions, HtmlRenderer, Registry, ThemeVariant, parse_markdown_fence},
+    math_core::{LatexToMathML, MathCoreConfig, MathDisplay},
     pulldown_cmark::{
         BrokenLink, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag,
         TagEnd, html,

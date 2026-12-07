@@ -1,8 +1,8 @@
 //! A client-side search index in elasticlunr.js format, as Zola writes it.
 
 use {
-    elasticlunr::Index,
     crate::markdown::parser_options,
+    elasticlunr::Index,
     pulldown_cmark::{Event, Parser, TagEnd},
 };
 
