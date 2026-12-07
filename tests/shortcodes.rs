@@ -92,12 +92,13 @@ fn problems_point_at_their_line_in_the_file() {
     let site = site("Fine.\n\nThen {{ nope }} and {{ crate }}.");
     let error = site.build().unwrap_err();
     // Four frontmatter lines come before the body, whose third line holds both calls.
+    let post = format!("journal{}post.md", std::path::MAIN_SEPARATOR);
     assert!(
-        error.contains("journal/post.md:7:6: no shortcode `nope`"),
+        error.contains(&format!("{post}:7:6: no shortcode `nope`")),
         "{error}"
     );
     assert!(
-        error.contains("journal/post.md:7:21: shortcode `crate`:"),
+        error.contains(&format!("{post}:7:21: shortcode `crate`:")),
         "{error}"
     );
 }
@@ -108,9 +109,10 @@ fn without_a_shortcodes_folder_calls_fail_the_build() {
     site.write("site.kdl", "site { title \"Site\"; }");
     let error = site.build().unwrap_err();
     assert!(
-        error.contains(
-            "journal/post.md:5:1: shortcode call, but `site.kdl` names no `shortcodes` folder"
-        ),
+        error.contains(&format!(
+            "journal{}post.md:5:1: shortcode call, but `site.kdl` names no `shortcodes` folder",
+            std::path::MAIN_SEPARATOR
+        )),
         "{error}"
     );
 }
