@@ -71,7 +71,7 @@ jobs:
           name="sagys-${TARGET}-v${version}"
           mkdir -p dist
           if [[ "$TARGET" == *windows* ]]; then
-            cp "target/${TARGET}/dist/sagys.exe" dist/
+            cp "target/${TARGET}/release/sagys.exe" dist/
             archive="${name}.zip"
             (cd dist && 7z a -tzip "$archive" sagys.exe && rm sagys.exe)
           else
