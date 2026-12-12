@@ -8,9 +8,10 @@ Every page is rendered by exactly one template, its layout.
 
 ## Choosing a layout
 
-1. If the page's frontmatter has `layout`, that template is used. The path is relative to the
-   page's directory, or to `content/` with a leading `/`. The file name must start with `_`, so it is
-   never published.
+1. If the page's frontmatter has `layout`, that template is used. It is looked up the same way
+   as `_layout.html`: first in the page's directory, then in each directory above it up to
+   `content/`, and the nearest match wins. With a leading `/` the path is relative to `content/`
+   and is not searched for. The file name must start with `_`, so it is never published.
 2. Otherwise, the nearest `_layout.html` wins, looking first in the page's directory and then in
    each directory above it up to `content/`.
 3. If there is none, the build fails.

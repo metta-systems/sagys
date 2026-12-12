@@ -1557,8 +1557,9 @@ fn summary_value(summary: Option<&str>, page_url: &str) -> Value {
 
 /// The content-root-relative template name of a page's layout.
 ///
-/// An explicit layout is relative to the page's directory, or to the content root when it starts
-/// with `/`. Otherwise the nearest `_layout.html` in the page's directory or an ancestor wins.
+/// An explicit layout is looked up like `_layout.html`: in the page's directory, then in each
+/// directory above it, and the nearest match wins. With a leading `/` it names one file relative to
+/// the content root instead. Without an explicit layout the nearest `_layout.html` wins.
 pub fn resolve_layout(
     content_root: &Path,
     source: &Path,
@@ -1577,13 +1578,17 @@ pub fn resolve_layout(
             });
     };
 
-    let (base, relative) = match explicit_layout.strip_prefix('/') {
-        Some(root_relative) => (Path::new(""), root_relative),
-        None => (page_directory, explicit_layout),
-    };
-    let layout = normalize(&base.join(relative))
-        .ok_or_else(|| format!("layout `{explicit_layout}` points outside the content root"))?;
-    let is_private = layout
+    // A root-relative layout names one file; a relative one is searched for upward.
+    let (directories, relative, not_found): (Vec<&Path>, _, _) =
+        match explicit_layout.strip_prefix('/') {
+            Some(root_relative) => (vec![Path::new("")], root_relative, ""),
+            None => (
+                page_directory.ancestors().collect(),
+                explicit_layout,
+                " in the page's directory or any parent directory",
+            ),
+        };
+    let is_private = Path::new(relative)
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.starts_with('_'));
@@ -1592,10 +1597,18 @@ pub fn resolve_layout(
             "layout `{explicit_layout}` must have a file name starting with `_`, so it is never published"
         ));
     }
-    if !content_root.join(&layout).is_file() {
-        return Err(format!("layout `{explicit_layout}` does not exist"));
+    // Directories higher up only leave the content root further, so the nearest one decides.
+    if normalize(&directories[0].join(relative)).is_none() {
+        return Err(format!(
+            "layout `{explicit_layout}` points outside the content root"
+        ));
     }
-    Ok(slash_separated(&layout))
+    directories
+        .into_iter()
+        .filter_map(|directory| normalize(&directory.join(relative)))
+        .find(|candidate| content_root.join(candidate).is_file())
+        .map(|layout| slash_separated(&layout))
+        .ok_or_else(|| format!("layout `{explicit_layout}` does not exist{not_found}"))
 }
 
 /// Template names always use `/`, whatever the platform.
@@ -1673,6 +1686,54 @@ mod tests {
         assert_eq!(
             resolved("products/metta/index.md", "/_wide.html"),
             "_wide.html"
+        );
+    }
+
+    #[test]
+    fn explicit_layout_is_searched_upward() {
+        let root = content(&[
+            "_layout.html",
+            "_wide.html",
+            "journal/_page-with-toc.html",
+            "products/_catalog.html",
+            "products/metta/_catalog.html",
+            "partials/_card.html",
+        ]);
+
+        let resolved = |source, layout| resolve(&root, source, Some(layout)).unwrap();
+        assert_eq!(
+            resolved("products/vesper/scheduling/real-time.md", "_wide.html"),
+            "_wide.html"
+        );
+        assert_eq!(
+            resolved("products/vesper/index.md", "_catalog.html"),
+            "products/_catalog.html"
+        );
+        assert_eq!(
+            resolved("products/metta/architecture/sasos.md", "_catalog.html"),
+            "products/metta/_catalog.html",
+            "the nearest match wins"
+        );
+        assert_eq!(
+            resolved("products/metta/index.md", "partials/_card.html"),
+            "partials/_card.html",
+            "a relative path with directories is searched upward too"
+        );
+        assert!(
+            resolve(
+                &root,
+                "products/metta/index.md",
+                Some("_page-with-toc.html")
+            )
+            .unwrap_err()
+            .contains("any parent directory"),
+            "sibling directories are not searched"
+        );
+        assert!(
+            resolve(&root, "products/metta/index.md", Some("/_catalog.html"))
+                .unwrap_err()
+                .contains("does not exist"),
+            "a root-relative layout is not searched"
         );
     }
 

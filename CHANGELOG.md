@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A relative `layout` in frontmatter is now searched for in the page's directory and then each directory above it, like `_layout.html`.
+
 ## [0.3.1](https://github.com/metta-systems/sagys/compare/v0.3.0...v0.3.1) - 2026-12-07
 
 Chores:

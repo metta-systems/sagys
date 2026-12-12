@@ -35,7 +35,7 @@ properties (`logo="logo.svg"`) or child nodes in braces. `//` starts a comment. 
 | `description` | string | A short summary for templates, feeds and `<meta>` tags. |
 | `date` | string | Publication date: `"2024-11-08"` (midnight UTC) or an RFC 3339 timestamp such as `"2024-11-08T18:30:00+02:00"`. Needed only by [collections](collections.md). |
 | `updated` | string | Date of the last significant change, in the same formats. |
-| `layout` | string | The template that renders this page instead of the nearest `_layout.html`; see [layouts](../templates/layouts.md). |
+| `layout` | string | The template that renders this page instead of the nearest `_layout.html`, found the same way: in the page's directory or the nearest one above it; see [layouts](../templates/layouts.md). |
 | `slug` | string | Replaces the last segment of the page's URL; see [pages](pages.md). |
 | `weight` | integer | Order among siblings, lowest first. |
 | `draft` | `#true` / `#false` | Leaves the page out of production builds. |
